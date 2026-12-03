@@ -69,11 +69,23 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
   background: transparent; border: 1px solid var(--panel-rule); padding: 6px 11px; cursor: pointer;
 }
 .transport .scrub { flex: 1 1 220px; min-width: 0; }
+/* The grand timeline: the parts of the loop as buttons, then one line for the whole loop with a tick where each part begins. */
+.transport .acts { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.transport .acts button { border: 0; border-bottom: 1px solid transparent; padding: 4px 1px; font-size: 12px; letter-spacing: 0.1em; }
+.transport .acts button:hover { color: var(--barr-red); }
+.transport .acts button.current { color: var(--barr-red); border-bottom-color: var(--barr-red); }
+.timeline-bar { position: relative; height: 16px; cursor: pointer; touch-action: none; }
+.timeline-bar::before { content: ""; position: absolute; left: 0; right: 0; top: 7px; height: 2px; background: rgba(27, 26, 23, 0.25); }
+.timeline-bar:hover::before { background: rgba(27, 26, 23, 0.42); }
+.timeline-bar:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.timeline-fill { position: absolute; left: 0; top: 7px; height: 2px; width: 0; background: var(--barr-red); }
+.timeline-tick { position: absolute; top: 3px; width: 1px; height: 10px; background: rgba(27, 26, 23, 0.45); }
+.timeline-thumb { position: absolute; top: 3px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--barr-red); }
 .transport input[type="range"] { width: 100%; accent-color: var(--barr-red); }
 .transport .pace { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .transport .pace input { width: 120px; }
 .transport .pace output { min-width: 82px; font-variant-numeric: tabular-nums; }
-.transport .clock { font-family: var(--font-display); font-size: 18px; font-variant-numeric: tabular-nums; min-width: 180px; text-align: right; }
+.transport .clock { font-family: var(--font-display); font-size: 20px; font-variant-numeric: tabular-nums; min-width: 64px; margin-left: auto; text-align: right; }
 
 .play-overlay { position: fixed; inset: 0; z-index: 1; display: grid; place-items: center; background: var(--paper, #d9d2c2); }
 /* The cover: every simulated history's arrows laid over one another; where futures agree, the ink is darkest. */
@@ -94,15 +106,21 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
   .transport .clock { min-width: 0; text-align: left; }
 }
 
-/* The cover offers two modes: Glimpses (the title) and Interventions beneath it. */
 .cover-modes { position: relative; display: grid; justify-items: center; gap: 14px; }
-.play-overlay .cover-secondary {
-  font-family: var(--font-chart); font-size: clamp(15px, 1.6vw, 20px); font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
-  color: var(--ink); background: var(--panel); border: 1px solid var(--ink); padding: 0.55em 1.2em 0.6em; box-shadow: none;
-  display: grid; gap: 2px; justify-items: center;
+
+/* Interventions, always at the bottom-right corner, above the cover and the panels. */
+.intervene-button {
+  position: fixed; z-index: 3; right: var(--gutter); bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  font-family: var(--font-chart); font-size: 15px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--ink); background: var(--panel); border: 1px solid var(--ink); padding: 8px 16px 9px; cursor: pointer;
+  display: grid; gap: 1px; justify-items: center; box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.45);
 }
-.play-overlay .cover-secondary span { font-size: 0.62em; font-weight: 400; letter-spacing: 0.12em; color: var(--ink-muted); }
-.play-overlay .cover-secondary:hover { border-color: var(--barr-red); color: var(--barr-red); }
+.intervene-button span { font-size: 10px; font-weight: 400; letter-spacing: 0.1em; color: var(--ink-muted); }
+.intervene-button:hover { border-color: var(--barr-red); color: var(--barr-red); }
+.intervene-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+/* The caption and transport leave the corner to it. */
+.bottom-stack { right: calc(var(--gutter) + 272px); }
+@media (max-width: 760px) { .bottom-stack { right: var(--gutter); bottom: 78px; } }
 
 /* Interventions: the choice panel floats at the foot of the sheet, over the transport. */
 .choice-panel {
@@ -128,7 +146,6 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
 .choice-options button small { font-size: 11.5px; color: var(--ink-muted); line-height: 1.35; }
 .choice-options button.primary { background: var(--barr-red); border-color: var(--barr-red); color: #f1ead9; }
 .choice-options button.primary small { color: rgba(241, 234, 217, 0.85); }
-body.interventions #previous-button, body.interventions #next-button { display: none; }
 .choice-options.compact { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
 .choice-options.compact button { padding: 6px 9px; gap: 1px; }
 .choice-options.compact button strong { font-size: 13.5px; }

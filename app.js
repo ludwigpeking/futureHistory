@@ -133,6 +133,12 @@
     var wholeYear = Math.floor(year + 1e-9);
     return FUTURE_TOP_PIXELS + futureRowTopPixelsByYear[wholeYear] + (year - wholeYear) * futureRowPixelsByYear[wholeYear];
   }
+  function pixelsToYear(pixelY) {
+    if (pixelY < FUTURE_TOP_PIXELS) return PROLOGUE_FIRST_YEAR + (pixelY - TOP_PIXELS) / PROLOGUE_PIXELS_PER_YEAR;
+    var wholeYear = FUTURE_START_YEAR;
+    while (futureRowTopPixelsByYear[wholeYear + 1] !== undefined && FUTURE_TOP_PIXELS + futureRowTopPixelsByYear[wholeYear + 1] <= pixelY) wholeYear++;
+    return wholeYear + (pixelY - FUTURE_TOP_PIXELS - futureRowTopPixelsByYear[wholeYear]) / futureRowPixelsByYear[wholeYear];
+  }
   // The sheet runs to the five-year mark after the latest history ends, then the row of endings.
   var LAST_HISTORY_YEAR = story.iterations.reduce(function (latest, iteration) { return Math.max(latest, iteration.endYear); }, FUTURE_START_YEAR);
   var LAST_SHEET_YEAR = Math.ceil((LAST_HISTORY_YEAR + 0.01) / 5) * 5;
@@ -1061,7 +1067,7 @@
   }
   var backgroundLayoutIndex = 0;
   function layOutInBackground() {
-    var deadline = performance.now() + 30;
+    var deadline = performance.now() + (overviewMode ? 120 : 30);
     while (backgroundLayoutIndex < histories.length && performance.now() < deadline) ensureLayout(histories[backgroundLayoutIndex++]);
     if (backgroundLayoutIndex < histories.length) setTimeout(layOutInBackground, 0);
     lastTraceCount = -1;
@@ -1096,7 +1102,9 @@
   // ── The cover: every history's arrows laid over one another ────────────────
   // Each history is painted at low ink on a canvas behind the title, one layer at a time as the histories are laid
   // out, so the cover darkens where futures share their paths. The view fills the screen from the 2027 line down.
-  var COVER_LAYER_INTERVAL_MILLISECONDS = 45;
+  // All the layers land within COVER_TOTAL_MILLISECONDS of the page opening, a few per tick when the schedule runs ahead.
+  var COVER_TOTAL_MILLISECONDS = 3000;
+  var COVER_TICK_MILLISECONDS = 16;
   var COVER_LINEAGE_ALPHA = 0.075;
   var COVER_EVENT_ARROW_ALPHA = 0.1;
   var COVER_EVENT_DOT_ALPHA = 0.12;
@@ -1105,6 +1113,7 @@
   var coverCanvas = document.getElementById("cover-linework");
   var coverPaintedCount = 0;
   var coverLayerScheduled = false;
+  var coverStartTime = null;
   function coverContext() {
     var cssWidth = coverCanvas.clientWidth;
     var cssHeight = coverCanvas.clientHeight;
@@ -1158,15 +1167,17 @@
   function requestCoverFrame() {
     if (coverLayerScheduled || !overviewMode || coverPaintedCount >= histories.length) return;
     coverLayerScheduled = true;
-    setTimeout(paintNextCoverLayer, COVER_LAYER_INTERVAL_MILLISECONDS);
+    setTimeout(paintDueCoverLayers, COVER_TICK_MILLISECONDS);
   }
-  function paintNextCoverLayer() {
+  function paintDueCoverLayers() {
     coverLayerScheduled = false;
     if (!overviewMode) return;
-    var nextHistory = histories[coverPaintedCount];
-    var context = nextHistory && nextHistory.layout ? coverContext() : null;
-    if (context) {
-      paintCoverLayer(context, nextHistory);
+    if (coverStartTime === null) coverStartTime = performance.now();
+    var elapsedShare = (performance.now() - coverStartTime) / COVER_TOTAL_MILLISECONDS;
+    var dueCount = Math.min(histories.length, Math.ceil(elapsedShare * histories.length));
+    var context = coverContext();
+    while (context && coverPaintedCount < dueCount && histories[coverPaintedCount].layout) {
+      paintCoverLayer(context, histories[coverPaintedCount]);
       coverPaintedCount++;
     }
     requestCoverFrame();
@@ -1218,7 +1229,6 @@
   var divergenceMark = null;
   var cursorLine = null;
   var cursorLabel = null;
-  var lastHiddenYearSpan = null;
   var lastCaptionKey = null;
   var lastTraceCount = -1;
   // QA: ?view=x,y,width fixes the overview camera on one region of the sheet.
@@ -1472,6 +1482,28 @@
     });
   }
 
+  // The year stamp's place on the cursor line: at the right end of the view, or the nearest spot to its left where it
+  // covers no words (the stamp's right edge is returned).
+  var STAMP_HEIGHT_PIXELS = 22;
+  function freeStampRightX(stampWidth, cursorY, camera, historyIndex) {
+    var stampTop = cursorY - 9 - STAMP_HEIGHT_PIXELS + 4;
+    var stampBottom = cursorY - 9 + 5;
+    var drawnRecords = historyIndex >= 0 && drawnHistories[historyIndex] ? drawnHistories[historyIndex].records : {};
+    var nearbyBoxes = Object.keys(staticRecords).map(function (nodeId) { return staticRecords[nodeId]; })
+      .concat(Object.keys(drawnRecords).map(function (nodeId) { return drawnRecords[nodeId]; }))
+      .filter(function (record) { return (record.textBox || record.textExtents) && record.group && record.group.style.display !== "none"; })
+      .map(textBoxOf)
+      .filter(function (box) { return box.bottom > stampTop && box.top < stampBottom; });
+    var rightmostX = Math.min(WORLD_WIDTH - 80, camera.x + camera.width - 30);
+    var leftmostX = camera.x + stampWidth + 40;
+    for (var candidateRightX = rightmostX; candidateRightX >= leftmostX; candidateRightX -= 12) {
+      var candidateLeftX = candidateRightX - stampWidth;
+      var isFree = nearbyBoxes.every(function (box) { return box.right < candidateLeftX - 8 || box.left > candidateRightX + 8; });
+      if (isFree) return candidateRightX;
+    }
+    return rightmostX;
+  }
+
   function setGroupOpacity(group, opacity) {
     var display = opacity <= 0.001 ? "none" : "";
     group.style.display = display;
@@ -1642,45 +1674,28 @@
       divergenceMark.setAttribute("transform", "translate(" + divergenceRecord.x.toFixed(1) + " " + (divergenceRecord.y + divergenceRecord.extents.top - 12).toFixed(1) + ")");
     }
 
-    // The cursor runs along the year being told; on this sheet that is exactly where the event sits.
-    var showCursor = !overviewMode && (step.kind === "event" || step.kind === "tech" || step.kind === "ending");
-    cursorLine.style.display = showCursor ? "" : "none";
-    var cursorNodeRecord = showCursor ? (staticRecords[step.nodeId] || (drawnHistories[historyIndex] && drawnHistories[historyIndex].records[step.nodeId])) : null;
-    cursorLabel.style.display = showCursor && cursorNodeRecord && cursorNodeRecord.yearCentre && step.kind !== "ending" ? "" : "none";
-    if (showCursor) {
+    // The cursor runs along the year being told; on this sheet that is exactly where the event sits. During a broad
+    // sweep it runs with the drawing front. The year stands large in red at the right end of the line, inside the view.
+    var cursorY = null;
+    var cursorYear = null;
+    if (!overviewMode && (step.kind === "event" || step.kind === "tech" || step.kind === "ending")) {
       var cursorRecord = staticRecords[step.nodeId] || drawnHistories[historyIndex].records[step.nodeId];
-      var cursorY = cursorRecord.y - 26;
+      cursorY = cursorRecord.y - 26;
+      cursorYear = wholeYearOf(step.year);
+    } else if (!overviewMode && step.kind === "sweep" && step.frontTopY !== undefined) {
+      cursorY = sweepFrontY(step, Math.min(1, Math.max(0, (localBeat - step.start) / step.length)));
+      cursorYear = wholeYearOf(pixelsToYear(cursorY));
+    }
+    cursorLine.style.display = cursorY !== null ? "" : "none";
+    cursorLabel.style.display = cursorY !== null ? "" : "none";
+    if (cursorY !== null) {
       cursorLine.setAttribute("x1", 70); cursorLine.setAttribute("x2", WORLD_WIDTH - 70);
       cursorLine.setAttribute("y1", cursorY); cursorLine.setAttribute("y2", cursorY);
-      // While the camera travels, the centre keeps the year it is leaving, then fades to the year it arrives at,
-      // so the centre year always belongs to the node under it.
-      // The centre shows the whole year, as the year in each node's mark does.
-      var leavingYear = previousStepOnScreen && previousStepOnScreen.year !== undefined && previousStepOnScreen.year !== null ? wholeYearOf(previousStepOnScreen.year) : null;
-      var arrivingYear = wholeYearOf(step.year);
-      var showsArrivingYear = cameraTravelFraction >= 0.5 || leavingYear === null;
-      cursorLabel.textContent = String(showsArrivingYear ? arrivingYear : leavingYear);
-      cursorLabel.setAttribute("opacity", Math.min(1, Math.abs(cameraTravelFraction - 0.5) * 2 + (leavingYear === arrivingYear ? 1 : 0)).toFixed(2));
-      // The year stays fixed at the centre of the screen, at the size of the years in the nodes. The camera centres
-      // each node's year on it, so once the camera arrives the two years coincide and the node's own year is hidden.
-      var viewCentre = { x: camera.x + camera.width / 2, y: camera.y + camera.height / 2 };
-      cursorLabel.setAttribute("x", viewCentre.x.toFixed(1));
-      cursorLabel.setAttribute("y", viewCentre.y.toFixed(1));
-      // The node whose year is under the centre (the one the camera left or the one it reached) hides its own year.
-      var hiddenYearSpan = null;
-      var recordsNearCentre = [cursorRecord];
-      if (previousStepOnScreen && previousStepOnScreen.nodeId) recordsNearCentre.push(staticRecords[previousStepOnScreen.nodeId] || (drawnHistories[historyIndex] && drawnHistories[historyIndex].records[previousStepOnScreen.nodeId]));
-      recordsNearCentre.forEach(function (candidateRecord) {
-        if (hiddenYearSpan || !candidateRecord || !candidateRecord.group || !candidateRecord.group.markYear || !candidateRecord.yearCentre) return;
-        var candidateYearX = candidateRecord.x + candidateRecord.yearCentre.x;
-        var candidateYearY = candidateRecord.y + candidateRecord.yearCentre.y;
-        if (Math.abs(candidateYearX - viewCentre.x) < 1.5 && Math.abs(candidateYearY - viewCentre.y) < 1.5) hiddenYearSpan = candidateRecord.group.markYear.span;
-      });
-      if (lastHiddenYearSpan && lastHiddenYearSpan !== hiddenYearSpan) lastHiddenYearSpan.removeAttribute("visibility");
-      if (hiddenYearSpan) hiddenYearSpan.setAttribute("visibility", "hidden");
-      lastHiddenYearSpan = hiddenYearSpan;
-    } else if (lastHiddenYearSpan) {
-      lastHiddenYearSpan.removeAttribute("visibility");
-      lastHiddenYearSpan = null;
+      cursorLabel.textContent = String(cursorYear);
+      cursorLabel.setAttribute("y", (cursorY - 9).toFixed(1));
+      cursorLabel.setAttribute("x", "0");
+      var stampWidth = cursorLabel.getComputedTextLength();
+      cursorLabel.setAttribute("x", freeStampRightX(stampWidth, cursorY, camera, historyIndex).toFixed(1));
     }
 
     if (overviewMode) {
@@ -1690,18 +1705,18 @@
     } else if (isPrologue) {
       renderTally({}, null, 0);
       setCaption("prologue:" + stepIndex, step.caption);
-      document.getElementById("clock").textContent = "The real past" + (step.year ? " · " + wholeYearOf(step.year) : "");
+      document.getElementById("clock").textContent = cursorYear !== null ? String(cursorYear) : "The real past";
     } else if (interventionMode) {
       var role = intervention.role;
       renderTally(endingReached ? role.endingCounts : {}, endingReached ? history.iteration.ending : null, endingReached ? role.branchCount : 0);
       setCaption("intervention:" + intervention.chosenIndexes.join("") + ":" + stepIndex, step.caption);
-      document.getElementById("clock").textContent = role.roleName + (step.year ? " · " + wholeYearOf(step.year) : "");
+      document.getElementById("clock").textContent = cursorYear !== null ? String(cursorYear) : role.roleName;
     } else {
       var liveCounts = Object.assign({}, endingCountsBefore[historyIndex]);
       if (endingReached) liveCounts[history.iteration.ending] = (liveCounts[history.iteration.ending] || 0) + 1;
       renderTally(liveCounts, endingReached ? history.iteration.ending : null, historyIndex + (endingReached ? 1 : 0));
       setCaption(historyIndex + ":" + stepIndex, step.caption);
-      document.getElementById("clock").textContent = "History " + (historyIndex + 1) + " / " + histories.length + (step.year ? " · " + wholeYearOf(step.year) : "");
+      document.getElementById("clock").textContent = cursorYear !== null ? String(cursorYear) : "History " + (historyIndex + 1) + " / " + histories.length;
     }
   }
 
@@ -1709,7 +1724,6 @@
   var currentBeat = 0;
   var isPlaying = false;
   var lastFrameStamp = null;
-  var scrubber = document.getElementById("scrubber");
   var playButton = document.getElementById("play-button");
   var overlay = document.getElementById("play-overlay");
   var paceInput = document.getElementById("pace");
@@ -1719,11 +1733,10 @@
     if (interventionMode) {
       var startBeat = playbackStartBeat();
       currentBeat = Math.min(totalBeats, Math.max(startBeat, beatPosition));
-      scrubber.value = String(Math.round(10000 * (currentBeat - startBeat) / Math.max(0.001, totalBeats - startBeat)));
     } else {
       currentBeat = ((beatPosition % totalBeats) + totalBeats) % totalBeats;
-      scrubber.value = String(Math.round(10000 * currentBeat / totalBeats));
     }
+    updateTimeline();
     render(currentBeat);
   }
   // Sounds play only while the sequence plays forward, for the cues crossed since the last frame.
@@ -1772,15 +1785,109 @@
     requestAnimationFrame(frame);
   }
   function pause() { isPlaying = false; playButton.textContent = "Play"; }
-  function jumpHistory(direction) {
-    leaveOverview();
-    var span = spanAt(currentBeat);
-    var currentIndex = span.isPrologue ? -1 : span.index;
-    var targetIndex = currentIndex + direction;
-    if (targetIndex < -1) targetIndex = histories.length - 1;
-    if (targetIndex >= histories.length) targetIndex = -1;
-    setBeat(targetIndex === -1 ? 0.001 : histories[targetIndex].start + 0.001);
+
+  // ── The grand timeline ─────────────────────────────────────────────────────
+  // The parts of the loop as buttons (or ← →), and one line for the whole loop: click or drag it to move.
+  // In the Glimpses the parts are the real past, the one future told in full, the one told by its turning points,
+  // and the landscape of broad sweeps; in the Interventions mode, the start and each turning point passed.
+  var actsElement = document.getElementById("acts");
+  var timelineBar = document.getElementById("timeline-bar");
+  var timelineFill = document.getElementById("timeline-fill");
+  var timelineThumb = document.getElementById("timeline-thumb");
+  var acts = [];
+  function glimpsesActs() {
+    var parts = [{ name: "The real past", start: 0 }];
+    if (histories[0]) parts.push({ name: "One future", start: histories[0].start });
+    if (histories[1]) parts.push({ name: "Turning points", start: histories[1].start });
+    if (histories[2]) parts.push({ name: "The landscape", start: histories[2].start });
+    return parts;
   }
+  function interventionActs() {
+    var history = histories[0];
+    var parts = [{ name: "From " + FUTURE_START_YEAR, start: history.start }];
+    var node = intervention.role.start;
+    intervention.chosenIndexes.forEach(function (optionIndex) {
+      var turningPointYear = node.turningPoint.year;
+      var firstStep = history.steps.filter(function (step) { return step.year !== undefined && step.year !== null && step.year >= turningPointYear; })[0];
+      if (firstStep) parts.push({ name: String(turningPointYear), start: history.start + firstStep.start });
+      node = node.turningPoint.options[optionIndex];
+    });
+    return parts;
+  }
+  function timelineShareOf(beatPosition) {
+    var startBeat = playbackStartBeat();
+    return Math.min(1, Math.max(0, (beatPosition - startBeat) / Math.max(0.001, totalBeats - startBeat)));
+  }
+  function buildActs() {
+    acts = interventionMode && intervention ? interventionActs() : glimpsesActs();
+    while (actsElement.lastChild) actsElement.removeChild(actsElement.lastChild);
+    Array.prototype.forEach.call(timelineBar.querySelectorAll(".timeline-tick"), function (tick) { tick.parentNode.removeChild(tick); });
+    acts.forEach(function (act, actIndex) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = actIndex + " · " + act.name;
+      button.addEventListener("click", function () { jumpToAct(actIndex); });
+      act.button = button;
+      actsElement.appendChild(button);
+      if (actIndex === 0) return;
+      var tick = document.createElement("div");
+      tick.className = "timeline-tick";
+      tick.style.left = (100 * timelineShareOf(act.start)).toFixed(2) + "%";
+      timelineBar.insertBefore(tick, timelineThumb);
+    });
+    updateTimeline();
+  }
+  function currentActIndex() {
+    var found = 0;
+    acts.forEach(function (act, actIndex) { if (act.start <= currentBeat + 1e-6) found = actIndex; });
+    return found;
+  }
+  function updateTimeline() {
+    var percentText = (100 * timelineShareOf(currentBeat)).toFixed(2) + "%";
+    if (timelineFill.style.width !== percentText) { timelineFill.style.width = percentText; timelineThumb.style.left = percentText; }
+    timelineBar.setAttribute("aria-valuenow", String(Math.round(parseFloat(percentText))));
+    var activeIndex = overviewMode ? -1 : currentActIndex();
+    acts.forEach(function (act, actIndex) { if (act.button) act.button.classList.toggle("current", actIndex === activeIndex); });
+  }
+  function jumpToAct(actIndex) {
+    if (!acts.length) return;
+    var targetIndex = (actIndex + acts.length) % acts.length;
+    leaveOverview();
+    if (interventionMode) hideChoicePanel();
+    setBeat(acts[targetIndex].start + 0.001);
+  }
+  // Moving along the line: in the Interventions mode within what is built so far, stopping for the choice at its end.
+  function seekToShare(share) {
+    leaveOverview();
+    pause();
+    if (interventionMode) {
+      if (!intervention) return;
+      hideChoicePanel();
+      setBeat(playbackStartBeat() + (totalBeats - playbackStartBeat()) * share);
+      if (currentBeat >= totalBeats - 1e-6) showInterventionStop();
+      return;
+    }
+    setBeat(totalBeats * Math.min(0.9999, share));
+  }
+  function shareAtPointer(pointerEvent) {
+    var barBox = timelineBar.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (pointerEvent.clientX - barBox.left) / Math.max(1, barBox.width)));
+  }
+  var isDraggingTimeline = false;
+  timelineBar.addEventListener("pointerdown", function (pointerEvent) {
+    isDraggingTimeline = true;
+    timelineBar.setPointerCapture(pointerEvent.pointerId);
+    seekToShare(shareAtPointer(pointerEvent));
+  });
+  timelineBar.addEventListener("pointermove", function (pointerEvent) { if (isDraggingTimeline) seekToShare(shareAtPointer(pointerEvent)); });
+  timelineBar.addEventListener("pointerup", function () { isDraggingTimeline = false; });
+  timelineBar.addEventListener("pointercancel", function () { isDraggingTimeline = false; });
+  timelineBar.addEventListener("keydown", function (keyEvent) {
+    if (keyEvent.code !== "ArrowLeft" && keyEvent.code !== "ArrowRight") return;
+    keyEvent.preventDefault();
+    keyEvent.stopPropagation();
+    seekToShare(timelineShareOf(currentBeat) + (keyEvent.code === "ArrowRight" ? 0.01 : -0.01));
+  });
 
   // Panels float over the sheet; one button (or H) shows or hides them all. The choice is remembered per viewer.
   var panelToggle = document.getElementById("ui-toggle");
@@ -1833,20 +1940,11 @@
     } catch (fullScreenError) { /* unsupported: the histories play in the window */ }
   }
   document.getElementById("play-big").addEventListener("click", function () { enterFullScreen(); setBeat(0); play(); });
-  document.getElementById("interventions-big").addEventListener("click", function () { enterFullScreen(); enterInterventions(); });
-  document.getElementById("previous-button").addEventListener("click", function () { jumpHistory(-1); });
-  document.getElementById("next-button").addEventListener("click", function () { jumpHistory(1); });
-  scrubber.addEventListener("input", function () {
-    leaveOverview();
-    pause();
-    if (interventionMode) {
-      if (!intervention) return;
-      hideChoicePanel();
-      setBeat(playbackStartBeat() + (totalBeats - playbackStartBeat()) * Number(scrubber.value) / 10000);
-      if (currentBeat >= totalBeats - 1e-6) showInterventionStop();
-      return;
-    }
-    setBeat(totalBeats * Number(scrubber.value) / 10000);
+  // The corner button: in the Glimpses it opens the Interventions mode at any moment; there it reopens the role picker.
+  document.getElementById("intervene-button").addEventListener("click", function () {
+    if (interventionMode && interventionData) { pause(); showRolePicker(); return; }
+    enterFullScreen();
+    enterInterventions();
   });
   paceInput.addEventListener("input", updatePace);
   document.addEventListener("keydown", function (keyEvent) {
@@ -1854,6 +1952,7 @@
     if (keyEvent.code === "Space" && keyEvent.target === document.body) { keyEvent.preventDefault(); if (isPlaying) pause(); else play(); }
     if (keyEvent.code === "KeyM" && plainKey) setSoundEnabled(!window.HistorySound.isEnabled());
     if (keyEvent.code === "KeyH" && plainKey) setPanelsHidden(!document.body.classList.contains("ui-hidden"));
+    if ((keyEvent.code === "ArrowLeft" || keyEvent.code === "ArrowRight") && plainKey && choicePanel.hidden) jumpToAct(currentActIndex() + (keyEvent.code === "ArrowRight" ? 1 : -1));
   });
 
   // Hovering a name while paused explains it.
@@ -1934,9 +2033,10 @@
     backgroundLayoutIndex = histories.length;
     lastTraceCount = -1;
     drawInterventionMarks();
+    buildActs();
   }
   // A red rule at each turning point already passed, naming the viewer's choice. The rule runs under the words; the
-  // label sits above them, on paper, at the first place near the left end of the rule (just above it, or just below)
+  // label sits above them at the first place near the left end of the rule (just above it, or just below)
   // where it covers no other label; failing that, at the left end above the rule.
   var interventionRules = null;
   var LABEL_SEARCH_SPAN_PIXELS = 1000;
@@ -1968,16 +2068,11 @@
       var ruleY = yearToPixels(turningPoint.year) - 4;
       createSvgElement("line", { x1: FIELD_LEFT - 30, x2: FIELD_RIGHT + 30, y1: ruleY, y2: ruleY, stroke: RED_COLOR, "stroke-width": "1.2", "stroke-dasharray": "10 6", opacity: "0.7" }, interventionRules);
       var labelGroup = createSvgElement("g", {}, interventionMarks);
-      var labelBacking = createSvgElement("rect", { fill: PAPER_COLOR, opacity: "0.92" }, labelGroup);
       var labelText = addText(labelGroup, (turningPoint.year + " · you chose: " + optionTitle(option)).toUpperCase(), { x: 0, y: 0, "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", "letter-spacing": "1.4", fill: RED_COLOR });
       var labelWidth = labelText.getComputedTextLength();
       var labelPlace = freeLabelPlace(labelWidth + 10, ruleY);
       labelText.setAttribute("x", (labelPlace.x + 5).toFixed(1));
       labelText.setAttribute("y", (labelPlace.top + 14).toFixed(1));
-      labelBacking.setAttribute("x", labelPlace.x.toFixed(1));
-      labelBacking.setAttribute("y", labelPlace.top.toFixed(1));
-      labelBacking.setAttribute("width", (labelWidth + 10).toFixed(1));
-      labelBacking.setAttribute("height", String(LABEL_HEIGHT_PIXELS));
       node = option;
     });
   }
@@ -2034,6 +2129,8 @@
     leaveOverview();
     interventionMode = true;
     document.body.classList.add("interventions");
+    document.getElementById("intervene-button").firstChild.textContent = "Roles";
+    document.getElementById("intervene-detail").textContent = "choose another role";
     mergeInterventionNodes();
     showRolePicker();
     if (whenReady) whenReady();
@@ -2171,12 +2268,13 @@
     Object.keys(staticRecords).forEach(function (nodeId) { attachHover(staticRecords[nodeId].group, staticRecords[nodeId].node, staticRecords[nodeId].mark); });
     cursorLine = createSvgElement("line", { stroke: RED_COLOR, "stroke-width": "1.6", opacity: "0.55" }, layers.cursor);
     // Year labels sit above every node, on a paper halo, so text never hides them.
-    cursorLabel = addText(layers.yearLabels, "", { "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": MARK_FONT_SIZE, "font-weight": "600", fill: RED_COLOR, "letter-spacing": "0.3" });
+    cursorLabel = addText(layers.yearLabels, "", { "text-anchor": "end", "font-family": FONT_FAMILY, "font-size": "20", "font-weight": "600", fill: RED_COLOR, "letter-spacing": "1.5" });
     cursorLabel.setAttribute("stroke-width", "4");
     divergenceMark = createSvgElement("g", {}, layers.marks);
     createSvgElement("path", { d: "M-7 -6 L7 -6 L0 3 Z", fill: RED_COLOR }, divergenceMark);
     addText(divergenceMark, "HISTORY DIVERGES HERE", { x: 0, y: -12, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", "letter-spacing": "2", fill: RED_COLOR });
     buildHistories();
+    buildActs();
     updatePace();
     document.getElementById("masthead-text").textContent = "Futures played by THE LAST DAY OF AIs. The real past to " + (FUTURE_START_YEAR - 1) + ", then " + story.iterations.length + " simulated futures, each drawn at the years it happened, on one sheet after Alfred H. Barr, Jr.'s 1936 chart.";
     document.getElementById("footnote").textContent = "Above the red " + FUTURE_START_YEAR + " line is the real past: real technologies at the year they first appeared, with who made them, and real events. Below it, every history is a full game from the simulation's engine, one season a turn from the winter of " + FUTURE_START_YEAR + ", with every actor, the player's seat included, played by the game's own bot and no choices scripted. Each history's events sit at the season they happened in that history; when it ends, its path stays as a faint trace." + (HAS_STARTING_STRIP ? " The strip just below the line holds technologies the game gives actors at the start." : "") + " Each history starts from a new seed. The sequence loops.";
