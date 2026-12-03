@@ -4,6 +4,7 @@
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
+import { turnsUntilLastSimulatedYear, keepWorldGoingWhenSeatFalls } from './game-settings.mjs';
 
 const [projectDirectory, gamesPerEntityText, maxTurnsText, outputJsonPath] = process.argv.slice(2);
 const gamesPerEntity = Number(gamesPerEntityText);
@@ -24,7 +25,9 @@ function listAllActors(world) {
 }
 
 function playOneGame(entityId, seed) {
-  const world = engineModule.createGame(gameData, { playerId: entityId, seed: seed, autoResearch: true, maxTurns: maxTurns || undefined });
+  // A maximum of 0 turns plays until one of the five futures (game-settings.mjs).
+  const world = engineModule.createGame(gameData, { playerId: entityId, seed: seed, autoResearch: true, maxTurns: maxTurns || turnsUntilLastSimulatedYear(engineModule) });
+  keepWorldGoingWhenSeatFalls(world);
   const dateOfTurn = {};
   const firstTechYear = {};
   const firstTechHolder = {};
@@ -37,6 +40,7 @@ function playOneGame(entityId, seed) {
     const yearBeforeTurn = engineModule.calendarDate(world);
     dateOfTurn[world.turn] = yearBeforeTurn;
     engineModule.endTurn(world, gameData);
+    keepWorldGoingWhenSeatFalls(world);
     for (const actor of listAllActors(world)) {
       for (const techId of actor.techs) {
         if (!(techId in firstTechYear)) { firstTechYear[techId] = yearBeforeTurn; firstTechHolder[techId] = actor.id; }

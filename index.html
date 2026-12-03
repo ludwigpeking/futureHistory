@@ -9,18 +9,21 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:ital,wght@0,400;0,500;0,600;1,400;1,600&family=Oswald:wght@500;600&display=swap">
 <link rel="stylesheet" href="./style.css">
+<link rel="preload" as="image" href="./cover.webp">
 </head>
 <body class="ui-hidden">
 <!-- The sheet fills the window; every panel floats over it and can be hidden with the button at the top right (or the H key). Sound: the button beside it, or M. -->
 <svg id="stage" role="img" aria-label="Glimpses of This Century: futures of THE LAST DAY OF AIs replayed one after another on a single chart"></svg>
 
-<div class="play-overlay" id="play-overlay"><canvas class="cover-linework" id="cover-linework" aria-hidden="true"></canvas><div class="cover-modes">
-    <button type="button" id="play-big" aria-label="Glimpses of This Century: play the histories">Glimpses of This Century</button>
+<div class="play-overlay" id="play-overlay"><img class="cover-linework cover-image" id="cover-image" src="./cover.webp" alt="" aria-hidden="true" decoding="async"><canvas class="cover-linework" id="cover-linework" aria-hidden="true"></canvas><div class="cover-modes">
+    <h2 class="cover-title">Glimpses of This Century</h2>
+    <p class="cover-introduction">In 1936 Alfred H. Barr, Jr. drew the history of modern art as a chart of arrows, each movement flowing from the ones before it toward the art of his day. This sheet borrows his form and turns it toward a century that has not happened yet. Above the red line is the real past of artificial intelligence: the inventions, and the events they made possible, that brought us to now. Below it, a game plays out what could follow, again and again, from the same present with different dice. No single run is a prediction. Laid over one another they are glimpses: of how much the world we already have decides, and how much is still open; of the many roads that lead to only five futures. Watch them unfold, or intervene and take a part.</p>
+    <button type="button" class="enter-button" id="play-big" aria-label="Enter: play the histories">Enter</button>
   </div>
 </div>
 
 <!-- Interventions mode: choosing a role, a priority at each turning point, and what to do after the ending. -->
-<section class="choice-panel" id="choice-panel" hidden aria-labelledby="choice-headline">
+<section class="choice-panel" id="choice-panel" hidden tabindex="-1" aria-labelledby="choice-headline">
   <div class="kicker" id="choice-kicker"></div>
   <h2 class="headline" id="choice-headline"></h2>
   <p class="body" id="choice-body"></p>
@@ -28,12 +31,15 @@
   <p class="meta" id="choice-meta"></p>
 </section>
 
+<!-- The year being told, large, at a fixed place on the right side. -->
+<div class="cursor-line" id="cursor-line" hidden aria-hidden="true"></div>
+<div class="year-stamp" id="year-stamp" aria-hidden="true"></div>
+
 <!-- Interventions, always at hand: from the cover or at any moment of the Glimpses. -->
 <button type="button" class="intervene-button" id="intervene-button" aria-label="Interventions: choose a role and change the course of history">Intervene<span id="intervene-detail">choose a role, change the course</span></button>
 
 <div class="corner-controls">
   <button type="button" class="corner-button" id="sound-toggle" aria-pressed="true">Sound on</button>
-  <button type="button" class="corner-button" id="ui-toggle" aria-controls="masthead tally bottom-stack" aria-expanded="false">Show panels</button>
 </div>
 
 <header class="floating masthead" id="masthead">

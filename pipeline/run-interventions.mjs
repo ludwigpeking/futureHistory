@@ -1,7 +1,8 @@
-// Branching histories for the Interventions mode. For every role the game lets a player take, one game is played
+// Branching histories for the Interventions mode. For every role in the three pools the viewer is assigned from
+// (game-roles.mjs: the major states, the largest non-state organizations, the AI firms), one game is played
 // by the game's own bot to the first turning point. There the role's options are read from the game itself: the actions
-// available to that role at that moment, ranked by the bot's own estimate of their value per cost, keeping the best few
-// from different categories. Each option becomes the role's priority until the next turning point (performed first
+// available to that role at that moment, sorted onto one axis (toward humanity and security, or toward development)
+// and ranked by the bot's own estimate of their value per cost: the best of each side, and staying the course between. Each option becomes the role's priority until the next turning point (performed first
 // whenever the role acts, the bot plays the rest of the role's turn); the game is copied and played once per option,
 // and so on at each turning point. After the last one each branch is played to its ending.
 // Usage: node run-interventions.mjs <gameDirectory> <outputDirectory> [firstSeed]
@@ -11,11 +12,28 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { createRecorder, recordTurn } from './game-recorder.mjs';
-import { playableRoles } from './game-roles.mjs';
+import { interventionRolePools } from './game-roles.mjs';
+import { turnsUntilLastSimulatedYear, keepWorldGoingWhenSeatFalls } from './game-settings.mjs';
 
 // The years at which the viewer chooses, and how many options each choice offers.
 export const TURNING_POINT_YEARS = [2028, 2031, 2035];
-const OPTION_COUNT = 3;
+// The choice is a move along one axis. Wars, covert operations, violence and market moves stay with the bot.
+// Each action that can be a choice, by the side it leans to.
+export const OPTION_LEANS = [
+  { lean: 'humanity', name: 'Humanity & security', actionIds: [
+    'restrict_ai', 'ai_safety_treaty', 'export_controls', 'raise_welfare', 'retraining_program', 'regulate_corporation', 'preserve_culture',
+    'fund_social_program',
+    'protest', 'lobby', 'charity',
+  ] },
+  { lean: 'development', name: 'Development', actionIds: [
+    'accelerate_ai', 'fund_research', 'automate_economy', 'invest_infrastructure',
+    'research_sprint', 'build_datacenter', 'open_source_release', 'ai_companions', 'lobby_government', 'media_campaign',
+    'acquire_tech',
+  ] },
+];
+function leanOfAction(actionId) {
+  return OPTION_LEANS.find(function (side) { return side.actionIds.indexOf(actionId) >= 0; }) || null;
+}
 const PARALLEL_PROCESSES = 14;
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -27,7 +45,8 @@ else await runAllRoles(Number(thirdArgument || 3001));
 // ── Parent: one process per role ───────────────────────────────────────────
 async function runAllRoles(firstSeed) {
   mkdirSync(outputDirectory, { recursive: true });
-  const roleIds = (await playableRoles(gameDirectory)).map(function (role) { return role.id; });
+  const pools = await interventionRolePools(gameDirectory);
+  const roleIds = pools.state.concat(pools.nonstate, pools.bigtech);
   const startTime = Date.now();
   let nextRoleIndex = 0;
   function runNext() {
@@ -41,7 +60,7 @@ async function runAllRoles(firstSeed) {
   const workers = [];
   for (let workerIndex = 0; workerIndex < Math.min(PARALLEL_PROCESSES, roleIds.length); workerIndex++) workers.push(runNext());
   await Promise.all(workers);
-  writeFileSync(join(outputDirectory, 'roles.json'), JSON.stringify({ roleIds: roleIds, turningPointYears: TURNING_POINT_YEARS, firstSeed: firstSeed }));
+  writeFileSync(join(outputDirectory, 'roles.json'), JSON.stringify({ roleIds: roleIds, pools: pools, turningPointYears: TURNING_POINT_YEARS, firstSeed: firstSeed }));
   console.log(roleIds.length + ' roles in ' + Math.round((Date.now() - startTime) / 1000) + ' s');
 }
 
@@ -55,35 +74,33 @@ async function runRole(roleId, seed) {
 
   function plainName(world, actorId) { return engine.displayName(world, actorId).replace(/^[^\p{L}\p{N}]+/u, '').trim(); }
 
-  // The role's options now: every available action at its best target, ranked by the bot's value per cost,
-  // the best few from different categories (then from different actions, if categories run out).
+  // The role's options now, left to right: its best move toward humanity and security, staying the course (the bot
+  // plays the role as it would), its best move toward development. A side with nothing open is left out.
   function optionsAt(world) {
     const evaluationWorld = JSON.parse(JSON.stringify(world));
     const bestByAction = {};
     for (const option of engine.listAvailableActions(evaluationWorld, roleId)) {
+      if (!leanOfAction(option.action.id)) continue;
       const utility = engine.estimateOptionValue(evaluationWorld, roleId, option) / Math.max(1, option.cost);
       const current = bestByAction[option.action.id];
       if (!current || utility > current.utility) bestByAction[option.action.id] = { action: option.action, targetId: option.targetId, cost: option.cost, utility: utility };
     }
     const ranked = Object.values(bestByAction).sort(function (first, second) { return second.utility - first.utility; });
-    const chosen = [];
-    for (const candidate of ranked) {
-      if (chosen.length >= OPTION_COUNT) break;
-      if (chosen.some(function (picked) { return picked.action.category === candidate.action.category; })) continue;
-      chosen.push(candidate);
-    }
-    for (const candidate of ranked) {
-      if (chosen.length >= OPTION_COUNT) break;
-      if (chosen.indexOf(candidate) < 0) chosen.push(candidate);
-    }
-    return chosen.map(function (candidate, rank) {
+    function optionOf(candidate) {
       const isSelf = !candidate.targetId || candidate.targetId === roleId;
+      const side = leanOfAction(candidate.action.id);
       return {
-        actionId: candidate.action.id, label: candidate.action.label, category: candidate.action.category,
-        targetId: isSelf ? null : candidate.targetId, targetName: isSelf ? null : plainName(world, candidate.targetId),
-        botRank: rank + 1, cost: candidate.cost,
+        actionId: candidate.action.id, label: candidate.action.label, lean: side.lean, category: side.name, gameCategory: candidate.action.category,
+        targetId: isSelf ? null : candidate.targetId, targetName: isSelf ? null : plainName(world, candidate.targetId), cost: candidate.cost,
       };
-    });
+    }
+    const bestTowardHumanity = ranked.find(function (candidate) { return leanOfAction(candidate.action.id).lean === 'humanity'; });
+    const bestTowardDevelopment = ranked.find(function (candidate) { return leanOfAction(candidate.action.id).lean === 'development'; });
+    const options = [];
+    if (bestTowardHumanity) options.push(optionOf(bestTowardHumanity));
+    options.push({ actionId: null, label: 'Stay the Course', lean: 'steady', category: 'As you are', targetId: null, targetName: null, cost: 0 });
+    if (bestTowardDevelopment) options.push(optionOf(bestTowardDevelopment));
+    return options;
   }
 
   // When the role acts: its chosen priority first (at the chosen target, or the best one still open), then the bot.
@@ -110,8 +127,9 @@ async function runRole(roleId, seed) {
     while (world.status === 'running' && world.year < stopYear) {
       const yearOfTurn = engine.calendarDate(world);
       let performed = [];
-      if (engine.actsThisSeason(world, roleId)) performed = priority ? playPriorityTurn(world, priority) : engine.playTurnForActor(world, roleId, 'smart');
+      if (engine.actsThisSeason(world, roleId)) performed = priority && priority.actionId ? playPriorityTurn(world, priority) : engine.playTurnForActor(world, roleId, 'smart');
       engine.endTurn(world, gameData);
+      keepWorldGoingWhenSeatFalls(world);
       recordTurn(engine, eventById, world, recorder, yearOfTurn, performed.map(function (entry) { return { actionId: entry.actionId, targetId: entry.targetId || null, priority: entry.priority || undefined }; }));
     }
   }
@@ -162,7 +180,9 @@ async function runRole(roleId, seed) {
   }
 
   const startTime = Date.now();
-  const world = engine.createGame(gameData, { playerId: roleId, seed: seed, autoResearch: true });
+  // Played until one of the five futures (game-settings.mjs).
+  const world = engine.createGame(gameData, { playerId: roleId, seed: seed, autoResearch: true, maxTurns: turnsUntilLastSimulatedYear(engine) });
+  keepWorldGoingWhenSeatFalls(world);
   const roleName = plainName(world, roleId);
   const roleType = engine.actorTypeOf(world, roleId);
   const rootRecorder = createRecorder(engine, world);

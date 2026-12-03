@@ -23,16 +23,21 @@
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body { background: var(--wall); color: var(--ink); font-family: var(--font-chart); font-size: 15px; line-height: 1.5; }
 
-#stage { position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; height: 100dvh; background: var(--paper); }
+#stage { position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; height: 100dvh; background: var(--paper); touch-action: none; }
+/* The sheet is dragged, not selected: its words never take a text selection, and none starts from it. */
+#stage, #stage * { -webkit-user-select: none; user-select: none; }
+body.panning { -webkit-user-select: none; user-select: none; }
+.inquiry-card { cursor: help; }
+body.panning .inquiry-card { cursor: grabbing; }
+/* Looking around while paused: the sheet can be dragged. */
+body.inspecting #stage { cursor: grab; }
+body.inspecting.panning #stage { cursor: grabbing; }
 
 /* Floating panels. */
 .floating { position: fixed; z-index: 2; transition: opacity 0.25s ease, visibility 0.25s; }
 body.ui-hidden .floating { opacity: 0; visibility: hidden; }
-.masthead, .tally-card, .caption-card, .transport {
-  background: var(--panel); border: 1px solid var(--panel-rule); color: var(--ink);
-  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
-  box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.45);
-}
+/* No boxes: the panels are lettering straight on the sheet. */
+.masthead, .tally-card, .caption-card, .transport { background: transparent; border: 0; color: var(--ink); }
 
 .masthead { top: 16px; left: var(--gutter); width: min(460px, calc(100vw - 2 * var(--gutter) - 150px)); padding: 12px 16px 10px; display: grid; gap: 4px; }
 .masthead h1 { font-family: var(--font-display); font-weight: 600; text-transform: uppercase; font-size: clamp(22px, 3vw, 32px); line-height: 1; margin: 0; letter-spacing: 0.01em; }
@@ -43,8 +48,9 @@ body.ui-hidden .floating { opacity: 0; visibility: hidden; }
 .corner-controls { position: fixed; z-index: 3; top: 16px; right: var(--gutter); display: flex; gap: 8px; }
 .corner-button {
   font: inherit; font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink);
-  background: var(--panel); border: 1px solid var(--panel-rule); padding: 7px 12px; cursor: pointer;
+  background: transparent; border: 0; padding: 7px 4px; cursor: pointer;
 }
+.corner-button:hover { color: var(--barr-red); }
 body.ui-hidden .corner-button { opacity: 0.55; }
 body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible { opacity: 1; }
 
@@ -66,8 +72,9 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
 .transport { pointer-events: auto; justify-self: stretch; box-sizing: border-box; padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
 .transport button {
   font: inherit; font-size: 12.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink);
-  background: transparent; border: 1px solid var(--panel-rule); padding: 6px 11px; cursor: pointer;
+  background: transparent; border: 0; padding: 6px 2px; cursor: pointer;
 }
+.transport button:hover { color: var(--barr-red); }
 .transport .scrub { flex: 1 1 220px; min-width: 0; }
 /* The grand timeline: the parts of the loop as buttons, then one line for the whole loop with a tick where each part begins. */
 .transport .acts { display: flex; flex-wrap: wrap; gap: 2px 14px; }
@@ -90,12 +97,32 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
 .play-overlay { position: fixed; inset: 0; z-index: 1; display: grid; place-items: center; background: var(--paper, #d9d2c2); }
 /* The cover: every simulated history's arrows laid over one another; where futures agree, the ink is darkest. */
 .cover-linework { position: absolute; inset: 0; width: 100%; height: 100%; }
-.play-overlay button { position: relative; }
-.play-overlay button {
-  font-family: Oswald, 'Arial Narrow', sans-serif; font-size: clamp(34px, 6vw, 96px); line-height: 1; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600;
-  color: #e3dccb; background: var(--barr-red); border: 0; padding: 0.28em 0.6em 0.32em; cursor: pointer; box-shadow: 0 10px 30px -12px rgba(0,0,0,0.5);
+/* The baked texture (cover.webp): filling the screen from the 2027 line down, fading in over three seconds. */
+.cover-image { object-fit: cover; object-position: 50% 0; opacity: 0; transition: opacity 3s ease-in; }
+.cover-image.is-shown { opacity: 1; }
+/* The texture thins gradually behind the title and the introduction (a soft fade, not a box), so the words read clearly. */
+.cover-image, .cover-linework {
+  -webkit-mask-image: radial-gradient(ellipse 38% 30% at 50% 50%, rgba(0, 0, 0, 0.32) 0%, rgba(0, 0, 0, 0.55) 55%, #000 100%);
+  mask-image: radial-gradient(ellipse 38% 30% at 50% 50%, rgba(0, 0, 0, 0.32) 0%, rgba(0, 0, 0, 0.55) 55%, #000 100%);
 }
-.play-overlay button:focus-visible, .transport button:focus-visible, .transport input:focus-visible, .corner-button:focus-visible, .about summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+/* The cover: the title as lettering on the texture (no box), and a small round Enter button under it. */
+.cover-title {
+  position: relative; margin: 0; text-align: center; color: var(--ink);
+  font-family: Oswald, 'Arial Narrow', sans-serif; font-size: clamp(34px, 6vw, 96px); line-height: 1; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600;
+}
+/* The introduction: much smaller than the title, still easy to read over the texture. */
+.cover-introduction {
+  position: relative; margin: -6px 0 0; max-width: min(640px, calc(100vw - 2 * var(--gutter)));
+  font-family: var(--font-chart); font-size: clamp(14px, 1.15vw, 16.5px); line-height: 1.6; font-weight: 500; color: var(--ink);
+  text-align: center; text-wrap: pretty;
+}
+.enter-button {
+  position: relative; width: 66px; height: 66px; border-radius: 50%; padding: 0; cursor: pointer;
+  border: 1.5px solid var(--ink); background: transparent; color: var(--ink);
+  font-family: var(--font-chart); font-size: 12px; font-weight: 600; letter-spacing: 0.16em; text-indent: 0.16em; text-transform: uppercase;
+}
+.enter-button:hover { border-color: var(--barr-red); color: var(--barr-red); }
+.enter-button:focus-visible, .transport button:focus-visible, .transport input:focus-visible, .corner-button:focus-visible, .about summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 
 @media (max-width: 760px) {
   .masthead { width: calc(100vw - 2 * var(--gutter) - 130px); }
@@ -106,17 +133,35 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
   .transport .clock { min-width: 0; text-align: left; }
 }
 
-.cover-modes { position: relative; display: grid; justify-items: center; gap: 14px; }
+/* The year being told: large red figures at a fixed place on the right side, just above the middle of the screen,
+   where the cursor line settles once the camera arrives. Only the number changes. */
+.year-stamp {
+  position: fixed; z-index: 1; right: calc(var(--gutter) + 6px); top: 50%; transform: translateY(calc(-100% - 78px)); line-height: 1;
+  font-family: var(--font-chart); font-size: clamp(22px, 2.4vw, 34px); font-weight: 600; letter-spacing: 0.08em; color: var(--barr-red);
+  font-variant-numeric: tabular-nums; pointer-events: none;
+}
+/* The cursor: a red line fixed across the screen just under the year stamp, where the row being told settles. */
+.cursor-line { position: fixed; z-index: 1; left: 0; right: 0; top: calc(50% - 74px); height: 1.6px; background: var(--barr-red); opacity: 0.55; pointer-events: none; }
+/* The node being told and its direct parents: black lettering, fading in and out, no glow. */
+#stage text { transition: fill 0.35s ease; }
+/* The words of the nodes are dark grey (their red marks stay red); the node being told and its direct parents black. */
+.layer-staticNodes text, .layer-liveNodes text, .layer-proxyNodes text { fill: #55514a; }
+#stage .is-highlighted text, #stage .is-highlighted tspan { fill: #000000; }
+/* The technologies' arcs follow the words: dark grey, black when highlighted. */
+.layer-staticNodes path, .layer-liveNodes path, .layer-proxyNodes path { stroke: #55514a; transition: stroke 0.35s ease; }
+#stage .is-highlighted path { stroke: #000000; }
+#stage tspan { transition: fill 0.35s ease; }
+.cover-modes { position: relative; display: grid; justify-items: center; gap: 22px; }
 
 /* Interventions, always at the bottom-right corner, above the cover and the panels. */
 .intervene-button {
   position: fixed; z-index: 3; right: var(--gutter); bottom: max(16px, env(safe-area-inset-bottom, 0px));
   font-family: var(--font-chart); font-size: 15px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
-  color: var(--ink); background: var(--panel); border: 1px solid var(--ink); padding: 8px 16px 9px; cursor: pointer;
-  display: grid; gap: 1px; justify-items: center; box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.45);
+  color: var(--ink); background: transparent; border: 0; padding: 6px 4px; cursor: pointer;
+  display: grid; gap: 1px; justify-items: end;
 }
 .intervene-button span { font-size: 10px; font-weight: 400; letter-spacing: 0.1em; color: var(--ink-muted); }
-.intervene-button:hover { border-color: var(--barr-red); color: var(--barr-red); }
+.intervene-button:hover, .intervene-button:hover span { color: var(--barr-red); }
 .intervene-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 /* The caption and transport leave the corner to it. */
 .bottom-stack { right: calc(var(--gutter) + 272px); }
@@ -127,26 +172,56 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
   position: fixed; z-index: 4; left: 50%; transform: translateX(-50%); bottom: max(16px, env(safe-area-inset-bottom, 0px));
   width: min(720px, calc(100vw - 2 * var(--gutter))); box-sizing: border-box; max-height: calc(100vh - 90px); overflow-y: auto;
   padding: 14px 16px 12px; display: grid; gap: 6px;
-  background: var(--panel); border: 1px solid var(--panel-rule); box-shadow: 0 14px 40px -18px rgba(0, 0, 0, 0.55);
-  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  background: transparent; border: 0;
 }
+.choice-panel:focus { outline: none; }
+/* Centred: text and options; the pickers (role, assignment, ending) also in the middle of the screen. */
+.choice-panel { text-align: center; justify-items: center; }
+.choice-panel .body, .choice-panel .meta { max-width: 620px; }
+
+.choice-panel.is-centred { top: 50%; bottom: auto; transform: translate(-50%, -50%); }
+/* While a choice is open it replaces the caption, and sits above the transport when the panels are shown. */
+body.choosing .caption-card { visibility: hidden; }
+body:not(.ui-hidden) .choice-panel { bottom: 64px; }
 .choice-panel .kicker { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--barr-red); font-weight: 500; }
 .choice-panel .headline { margin: 0; font-family: var(--font-display); font-weight: 500; font-size: 23px; line-height: 1.12; text-transform: uppercase; text-wrap: balance; }
 .choice-panel .body { margin: 0; font-size: 13.5px; line-height: 1.45; }
 .choice-panel .meta { margin: 2px 0 0; font-size: 12px; color: var(--ink-muted); line-height: 1.4; }
-.choice-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; margin-top: 4px; }
-.choice-options .choice-group { grid-column: 1 / -1; font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-muted); margin-top: 4px; }
+.choice-options { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 24px; margin-top: 4px; width: 100%; }
+.choice-options .choice-group { flex-basis: 100%; font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-muted); margin-top: 4px; }
 .choice-options button {
-  font: inherit; text-align: left; color: var(--ink); background: rgba(255, 255, 255, 0.18); border: 1px solid var(--panel-rule);
-  padding: 9px 11px; cursor: pointer; display: grid; gap: 2px;
+  font: inherit; text-align: center; color: var(--ink); background: transparent; border: 0;
+  padding: 6px 0; cursor: pointer; display: grid; gap: 2px; justify-items: center; flex: 0 1 200px;
 }
-.choice-options button:hover { border-color: var(--barr-red); }
+.choice-options button:hover, .choice-options button:hover small { color: var(--barr-red); }
 .choice-options button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .choice-options button strong { font-weight: 600; font-size: 14.5px; line-height: 1.25; }
 .choice-options button small { font-size: 11.5px; color: var(--ink-muted); line-height: 1.35; }
-.choice-options button.primary { background: var(--barr-red); border-color: var(--barr-red); color: #f1ead9; }
-.choice-options button.primary small { color: rgba(241, 234, 217, 0.85); }
-.choice-options.compact { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
-.choice-options.compact button { padding: 6px 9px; gap: 1px; }
+.choice-options button.primary { color: var(--barr-red); }
+.choice-options.compact { gap: 6px 18px; }
+.choice-options.compact button { flex-basis: 150px; }
+.choice-options.compact button { padding: 4px 0; gap: 1px; }
 .choice-options.compact button strong { font-size: 13.5px; }
 .choice-options.compact button small { font-size: 11px; }
+
+/* When the panels are shown, a soft paper backing keeps them legible over the linework: paper-coloured, slightly
+   translucent and blurred, its edge feathered into the sheet so it reads as a clearing, not a box. */
+body:not(.ui-hidden) .masthead,
+body:not(.ui-hidden) .tally-card,
+body:not(.ui-hidden) .caption-card,
+body:not(.ui-hidden) .transport {
+  background: rgba(217, 210, 194, 0.9);
+  box-shadow: 0 0 16px 10px rgba(217, 210, 194, 0.9);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+/* Choosing a role happens apart from the world: the whole sheet goes under a near-opaque, blurred paper backdrop,
+   so the picker reads cleanly. */
+body.choosing-apart::before {
+  content: ""; position: fixed; inset: 0; z-index: 3;
+  background: rgba(217, 210, 194, 0.95);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  animation: backdrop-in 0.45s ease both;
+}
+@keyframes backdrop-in { from { opacity: 0; } to { opacity: 1; } }

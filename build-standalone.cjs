@@ -24,6 +24,13 @@ let markup = filesystem.readFileSync(path.join(__dirname, 'index.html'), 'utf8')
 markup = markup.replace('<link rel="stylesheet" href="./style.css">', function () {
   return '<style>\n' + filesystem.readFileSync(path.join(__dirname, 'style.css'), 'utf8') + '\n</style>';
 });
+const coverPath = path.join(__dirname, 'cover.webp');
+// The baked cover goes inline once (the preload hint is only for the served page).
+markup = markup.replace('<link rel="preload" as="image" href="./cover.webp">\n', '');
+if (filesystem.existsSync(coverPath)) {
+  const coverDataUrl = 'data:image/webp;base64,' + filesystem.readFileSync(coverPath).toString('base64');
+  markup = markup.split('./cover.webp').join(coverDataUrl);
+}
 markup = markup.replace(/<script src="\.\/([^"]+)"><\/script>/g, function (match, filename) {
   const inlined = inlineScript(filesystem.readFileSync(path.join(__dirname, filename), 'utf8'));
   if (filename !== 'app.js') return inlined;

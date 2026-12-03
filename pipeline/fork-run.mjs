@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { createRecorder, recordTurn } from './game-recorder.mjs';
+import { turnsUntilLastSimulatedYear, keepWorldGoingWhenSeatFalls } from './game-settings.mjs';
 
 const [projectDirectory, seedText, forkYearText, policyCsv, rerollCsv, outputPath, protagonistArgument] = process.argv.slice(2);
 const seed = Number(seedText);
@@ -71,11 +72,14 @@ function runTurns(world, recorder, policy, stopYear) {
     let performed = [];
     if (engine.actsThisSeason(world, protagonistId)) performed = policy && policy.actions ? playScriptedTurn(world, policy) : engine.playTurnForActor(world, protagonistId, 'smart');
     engine.endTurn(world, gameData);
+    keepWorldGoingWhenSeatFalls(world);
     recordTurn(engine, eventById, world, recorder, yearOfTurn, performed.map(function (entry) { return { actionId: entry.actionId, targetId: entry.targetId || null }; }));
   }
 }
 
-const world = engine.createGame(gameData, { playerId: protagonistId, seed: seed, autoResearch: true });
+// Played until one of the five futures (game-settings.mjs).
+const world = engine.createGame(gameData, { playerId: protagonistId, seed: seed, autoResearch: true, maxTurns: turnsUntilLastSimulatedYear(engine) });
+keepWorldGoingWhenSeatFalls(world);
 const sharedRecorder = createRecorder(engine, world);
 runTurns(world, sharedRecorder, null, forkYear);
 const snapshot = JSON.stringify(world);

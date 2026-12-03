@@ -6,6 +6,7 @@
 import { readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { interventionRolePools, INTERVENTION_POOL_NAMES } from './game-roles.mjs';
 
 const [projectDirectory, historiesDirectory, ensembleSummaryPath, ensembleResultsPath, outputPath] = process.argv.slice(2);
 const techModule = await import(pathToFileURL(join(projectDirectory, 'engine', 'techData.js')).href);
@@ -77,7 +78,10 @@ const ENDINGS = {
   time: { label: 'THE CLOCK RUNS OUT', finale: 'Co-existence, unresolved', text: 'No ending fires before 2085. Humans and machines share an unfinished world.' },
   ousted: { label: 'THE GOVERNMENT FALLS', finale: 'The player is ousted', text: 'The government of the player\'s country is overthrown before history resolves.' },
 };
-const ENDING_ORDER = ['silicon_ascendancy', 'corporate_dominion', 'time', 'panopticon_peace', 'butlerian_accord', 'great_collapse', 'ousted'];
+// The five futures: the only finales. The runners play every game until one of them (game-settings.mjs); the clock
+// running out and the player's government falling are not finales.
+const ENDING_ORDER = ['silicon_ascendancy', 'corporate_dominion', 'panopticon_peace', 'butlerian_accord', 'great_collapse'];
+const FUTURE_ENDINGS = new Set(ENDING_ORDER);
 
 // ── Load every simulated history: one ordinary game per seed, every actor played by the game's own bot ──
 const runs = [];
@@ -94,6 +98,8 @@ for (const fileName of files) {
     });
   }
 }
+const runsWithoutFuture = runs.filter(function (run) { return !FUTURE_ENDINGS.has(run.ending); });
+if (runsWithoutFuture.length) console.warn('WARNING: ' + runsWithoutFuture.length + ' histories end without one of the five futures: ' + runsWithoutFuture.map(function (run) { return run.seed + ' ' + run.ending; }).join(', '));
 const forecasts = JSON.parse(readFileSync(new URL('./forecasts.json', import.meta.url), 'utf8')).forecasts;
 const REGIME_NAMES = { democracy: 'democracy', authoritarian: 'authoritarian rule', totalitarian: 'totalitarian rule', alib: 'anarcho-liberalism' };
 const MILESTONES = [
@@ -380,7 +386,10 @@ function outputNode(node) {
     const holderPairs = Object.entries(node.holders).sort(function (first, second) { return second[1] - first[1]; });
     output.typicalActor = holderPairs.length ? actorName(holderPairs[0][0]).toUpperCase() : '';
     output.longestActor = holderPairs.map(function (pair) { return actorName(pair[0]).toUpperCase(); }).sort(function (first, second) { return second.length - first.length; })[0] || '';
-    output.detail = holderPairs.length ? 'First reached by ' + holderPairs.slice(0, 3).map(function (pair) { return actorName(pair[0]) + ' in ' + pair[1] + ' histories'; }).join(', ') + '.' : '';
+    // Who reached it first, most often first, in words (the viewer is not told how many histories there are).
+    const holderNames = holderPairs.slice(0, 3).map(function (pair) { return actorName(pair[0]); });
+    output.detail = holderNames.length === 1 ? 'First reached by ' + holderNames[0] + '.'
+      : holderNames.length ? 'First reached most often by ' + holderNames[0] + ', then ' + holderNames.slice(1).join(' and ') + '.' : '';
   }
   if (node.kind === 'actor') output.year = median(node.years);
   if (node.kind === 'ending') { output.endingKey = node.id.replace('ending_', ''); output.order = ENDING_ORDER.indexOf(output.endingKey); output.finale = node.finale; }
@@ -550,11 +559,39 @@ for (const node of nodeList) kindCounts[node.kind + (node.role ? '/' + node.role
 console.log(JSON.stringify(kindCounts), 'steps per iteration', (ordered.reduce(function (sum, iteration) { return sum + iteration.steps.length; }, 0) / ordered.length).toFixed(1));
 
 // ── Interventions: the branching histories of run-interventions.mjs ─────────
+// One short line for each action a turning point can offer (the game's own descriptions carry its numbers).
+const SHORT_OPTION_DESCRIPTIONS = {
+  restrict_ai: 'Regulate AI: slower adoption; jobs and traditions protected.',
+  ai_safety_treaty: 'Lead a global pact to slow AI and cut its risk.',
+  export_controls: 'Deny a rival the chips to train frontier AI.',
+  raise_welfare: 'A wider safety net for the people AI displaces.',
+  retraining_program: 'Re-skill the workers AI displaces.',
+  regulate_corporation: 'Break up or rein in an AI giant.',
+  preserve_culture: 'Heritage, faith and family against the erosion.',
+  fund_social_program: 'Pay for basic-income pilots and job guarantees.',
+  protest: 'Take to the streets for the AI you believe in.',
+  lobby: 'Press governments on AI and welfare.',
+  charity: 'Feed and house the people AI leaves behind.',
+  accelerate_ai: 'Deregulate AI: faster adoption, faster disruption.',
+  fund_research: 'A crash programme in AI research.',
+  automate_economy: 'Subsidise automation: output up, jobs down.',
+  invest_infrastructure: 'Grids, fibre and data centres for growth.',
+  research_sprint: 'Push the frontier: a burst of research.',
+  build_datacenter: 'Bring compute and automation into a country.',
+  open_source_release: 'Release a model to the world: adoption up, risk up.',
+  ai_companions: 'Synthetic friends and partners for millions.',
+  lobby_government: 'Press a government to deregulate AI.',
+  media_campaign: 'Sell techno-optimism and free markets.',
+  acquire_tech: 'Buy leaked models; put AI to work for the cause.',
+};
+const STAY_THE_COURSE_DESCRIPTION = 'Act as your role would; no new push.';
 // Every leaf of a role's tree (one path of choices) is built as a history like the ones above. The viewer only ever
 // needs the steps between two turning points once per choice, so each choice keeps just the steps of its own period,
 // taken from the first history that passes through it; the shared start is kept once per role. Nodes and links that
 // never occur in the 115 histories are added, placed beside what they come from.
 const [interventionsDirectory, interventionsOutputPath] = process.argv.slice(7);
+// The viewer is assigned a role from one of three pools; only the roles in them are kept.
+const interventionPools = interventionsDirectory && interventionsOutputPath ? await interventionRolePools(projectDirectory) : null;
 if (interventionsDirectory && interventionsOutputPath) buildInterventions();
 
 function buildInterventions() {
@@ -571,7 +608,9 @@ function buildInterventions() {
   let roleFileBytes = 0;
   const turningPointYears = rolesInfo.turningPointYears;
   let leafTotal = 0;
-  const roles = rolesInfo.roleIds.map(function (roleId) {
+  const poolOfRole = {};
+  Object.keys(interventionPools).forEach(function (poolKey) { interventionPools[poolKey].forEach(function (roleId) { poolOfRole[roleId] = poolKey; }); });
+  const roles = rolesInfo.roleIds.filter(function (roleId) { return poolOfRole[roleId]; }).map(function (roleId) {
     const roleRun = JSON.parse(readFileSync(join(interventionsDirectory, 'role-' + roleId + '.json'), 'utf8'));
     // Leaves in depth-first order, each with the path of option numbers that leads to it.
     const leafByPath = {};
@@ -593,6 +632,8 @@ function buildInterventions() {
     }
     collectLeaves(roleRun.tree, '', []);
     leafTotal += leafPaths.length;
+    const pathsWithoutFuture = leafPaths.filter(function (pathText) { return !FUTURE_ENDINGS.has(leafByPath[pathText].ending); });
+    if (pathsWithoutFuture.length) console.warn('WARNING: ' + roleId + ' has ' + pathsWithoutFuture.length + ' paths without one of the five futures');
     function firstLeafUnder(pathText) { return leafByPath[leafPaths.find(function (candidate) { return candidate.indexOf(pathText) === 0; })]; }
     function stepsBetween(iteration, fromYear, toYear) {
       return iteration.steps.filter(function (step) { return step.year >= fromYear && step.year < toYear; });
@@ -605,7 +646,8 @@ function buildInterventions() {
         output.turningPoint = {
           year: treeNode.next.year, situation: treeNode.next.situation,
           options: treeNode.next.options.map(function (option, optionIndex) {
-            return Object.assign({ actionId: option.actionId, label: option.label, category: option.category, description: actionDescriptionById[option.actionId] || '', targetName: option.targetName },
+            const description = option.actionId ? SHORT_OPTION_DESCRIPTIONS[option.actionId] || actionDescriptionById[option.actionId] || '' : STAY_THE_COURSE_DESCRIPTION;
+            return Object.assign({ actionId: option.actionId, label: option.label, lean: option.lean, category: option.category, description: description, targetName: option.targetName },
               outputChoice(option.result, pathText + (optionIndex + 1), treeNode.next.year, depth + 1));
           }),
         };
@@ -620,7 +662,7 @@ function buildInterventions() {
     roleFileBytes += rolePayload.length;
     writeFileSync(join(interventionsOutputDirectory, 'role-' + roleId + '.js'), [generatedHeader, 'window.interventionRoles = window.interventionRoles || {};', 'window.interventionRoles[' + JSON.stringify(roleId) + '] = ' + rolePayload + ';', ''].join('\n'));
     return {
-      roleId: roleId, roleName: plainActorName(roleRun.roleName), roleType: roleRun.roleType, seed: roleRun.seed,
+      roleId: roleId, roleName: plainActorName(roleRun.roleName), roleType: roleRun.roleType, pool: poolOfRole[roleId], seed: roleRun.seed,
       endingCounts: leafPaths.reduce(function (counts, pathText) { const key = leafByPath[pathText].ending; counts[key] = (counts[key] || 0) + 1; return counts; }, {}),
       branchCount: leafPaths.length,
     };
@@ -655,7 +697,8 @@ function buildInterventions() {
   }
   for (const node of newNodes) if (node.embedX === undefined) { node.embedX = +(0.5 + stableJitter(node.id) * 10).toFixed(4); embedXById[node.id] = node.embedX; }
 
-  const interventionsPayload = JSON.stringify({ turningPointYears: turningPointYears, roles: roles, nodes: newNodes, edges: newEdges });
+  const pools = Object.keys(INTERVENTION_POOL_NAMES).map(function (poolKey) { return { key: poolKey, name: INTERVENTION_POOL_NAMES[poolKey], roleIds: interventionPools[poolKey].filter(function (roleId) { return roles.some(function (role) { return role.roleId === roleId; }); }) }; });
+  const interventionsPayload = JSON.stringify({ turningPointYears: turningPointYears, pools: pools, roles: roles, nodes: newNodes, edges: newEdges });
   writeFileSync(interventionsOutputPath, [generatedHeader, 'window.interventionData = ' + interventionsPayload + ';', ''].join('\n'));
   console.log('interventions', roles.length, 'roles', leafTotal, 'branches', newNodes.length, 'new nodes', newEdges.length, 'new links; index', (interventionsPayload.length / 1e6).toFixed(2) + ' MB, role files', (roleFileBytes / 1e6).toFixed(2) + ' MB');
 }
