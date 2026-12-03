@@ -76,6 +76,14 @@
     warfare: 0.6, "kill": 0.5, offens: 0.4, military: 0.3, "social credit": 0.5, "predictive polic": 0.45, persuasi: 0.3, addict: 0.35,
     irrelevant: 0.4, replac: 0.2, swarm: 0.3, "autonomous weapon": 0.6, "control ": 0.2, epistemicide: 0.6, pathogen: 0.6, toxin: 0.5,
   };
+  // How good an event reads: cures, breakthroughs, peace, prosperity, better lives (each distinct root adds its weight).
+  var GOOD_WORD_WEIGHTS = {
+    cure: 0.6, heal: 0.5, breakthrough: 0.5, abundan: 0.6, prosper: 0.6, flourish: 0.6, "peace ": 0.5, treaty: 0.5, accord: 0.4,
+    renaissance: 0.6, golden: 0.4, longevity: 0.5, "solve": 0.4, liberat: 0.5, freedom: 0.4, "democratic opening": 0.5, dividend: 0.4,
+    "basic income": 0.5, rescue: 0.4, "saved": 0.4, "saves": 0.4, restor: 0.3, harmony: 0.5, cooperat: 0.4, discover: 0.3, nobel: 0.5,
+    "prize": 0.3, "clean energy": 0.4, fusion: 0.4, thriv: 0.5, "hope": 0.4, "joy": 0.4, celebrat: 0.4, eradicat: 0.5, "safety summit": 0.3,
+    "lifted": 0.3, "out of poverty": 0.5, "better lives": 0.6, wellbeing: 0.5, "well-being": 0.5, reconcil: 0.5, "truce": 0.5, ceasefire: 0.5,
+  };
   // How urgent an event reads: something under way now that cannot wait (each distinct root adds its weight, 0 to 1).
   var URGENT_WORD_WEIGHTS = {
     emergency: 0.6, alert: 0.4, alarm: 0.5, imminent: 0.5, ultimatum: 0.6, deadline: 0.4, countdown: 0.6, "breaking": 0.4, sudden: 0.4,
@@ -84,9 +92,38 @@
     mobiliz: 0.5, invasion: 0.6, invade: 0.6, coup: 0.5, uprising: 0.45, riot: 0.4, "crisis": 0.4, panic: 0.5, "spiral": 0.35,
     overnight: 0.4, "within hours": 0.6, "within days": 0.4, "now ": 0.15, "first ": 0.1, crash: 0.4, "flash": 0.4, "escape": 0.4,
   };
+  // ── Ratings: what each node means for humanity, judged one by one (ratings.js) ──
+  // impact −2 (a great good) to 3 (a catastrophe), urgency 0 to 2. Regime changes follow one rule (see ratings.js).
+  var nodeRatings = window.nodeRatings || {};
+  var REGIME_CHANGE_IMPACT = { democracy: -1, alib: 1, authoritarian: 2, totalitarian: 3 };
+  var REGIME_CHANGE_URGENCY = { coup: 2, selfcoup: 2, uprising: 1, revolution: 1, color: 1, takeover: 1 };
+  // How far one step of impact moves the sheet's mood (good news lightens, a catastrophe darkens most).
+  // How dark each impact sounds (0 to 1): harmful is already clearly dark.
+  var DARKNESS_BY_IMPACT = [0, 0.5, 0.8, 1];
+  function ratingOf(nodeId) {
+    var plainId = baseId(nodeId);
+    if (nodeRatings[plainId]) return { impact: nodeRatings[plainId][0], urgency: nodeRatings[plainId][1] };
+    var regimeChange = /^politics_[A-Za-z]+_([a-z]+)_([a-z]+)$/.exec(plainId);
+    if (regimeChange) {
+      var impact = regimeChange[1] === "takeover" ? 3 : REGIME_CHANGE_IMPACT[regimeChange[2]];
+      if (impact === undefined) return null;
+      return { impact: impact, urgency: REGIME_CHANGE_URGENCY[regimeChange[1]] || 0, isRegimeChange: true };
+    }
+    return null;
+  }
   function darknessOf(node) {
     if (!node) return { darkness: 0, isCatastrophe: false };
     if (node.soundTone) return node.soundTone;
+    var isTechnology = node.kind === "tech" || String(node.id).indexOf("tech_") === 0;
+    var rating = ratingOf(node.id);
+    if (rating) {
+      node.soundTone = {
+        impact: rating.impact, darkness: DARKNESS_BY_IMPACT[Math.max(0, rating.impact)], isCatastrophe: rating.impact >= 3 && !isTechnology && node.kind !== "ending" && !rating.isRegimeChange,
+        urgency: isTechnology ? 0 : rating.urgency / 2,
+      };
+      return node.soundTone;
+    }
+    // Unrated (a node the ratings have not reached yet): read from its words.
     var text = " " + (plainLabelText(node.label) + " " + (node.note || "")).toLowerCase().replace(/[^a-z\- ]+/g, " ") + " ";
     // A root matches at the start of a word; a key ending in a space matches the whole word only.
     function hasRoot(root) { return text.indexOf(" " + root) >= 0; }
@@ -95,8 +132,119 @@
     Object.keys(DARK_WORD_WEIGHTS).forEach(function (root) { if (hasRoot(root)) darkness += DARK_WORD_WEIGHTS[root]; });
     var urgency = 0;
     Object.keys(URGENT_WORD_WEIGHTS).forEach(function (root) { if (hasRoot(root)) urgency += URGENT_WORD_WEIGHTS[root]; });
-    node.soundTone = { darkness: Math.min(1, darkness), isCatastrophe: isCatastrophe && node.kind !== "tech", urgency: node.kind === "tech" ? 0 : Math.min(1, urgency) };
+    var goodness = 0;
+    Object.keys(GOOD_WORD_WEIGHTS).forEach(function (root) { if (hasRoot(root)) goodness += GOOD_WORD_WEIGHTS[root]; });
+    node.soundTone = {
+      darkness: Math.min(1, darkness), isCatastrophe: isCatastrophe && node.kind !== "tech", urgency: node.kind === "tech" ? 0 : Math.min(1, urgency),
+      // Good minus bad, for the sheet's mood (a catastrophe weighs most).
+      valence: Math.min(1, goodness) - Math.min(1, darkness) - (isCatastrophe ? CATASTROPHE_EXTRA_WEIGHT : 0),
+    };
     return node.soundTone;
+  }
+  var CATASTROPHE_EXTRA_WEIGHT = 0.6;
+
+  // ── The sheet's colour: how livable the world is ──────────────────────────
+  // Livability, 0 (unlivable) to 1, for humanity as a whole. Its base is the game's own world each season (AI risk and
+  // global tension, weighed lightly, so a tense, risky world turns dusky, not black). Events only nudge it, each by its
+  // rating, and the nudge lasts; a catastrophe also dips it for a while. Once a history ends, its future sets the tone:
+  // only the Great Collapse is nearly black. The real past, which has no such measures, sits at a steady base.
+  // Worked out from the beat, so scrubbing and pausing agree with playing.
+  var NEUTRAL_LIVABILITY = 0.75;
+  var REAL_PAST_LIVABILITY = 0.78;
+  var AI_RISK_WEIGHT = 0.3;
+  var GLOBAL_TENSION_WEIGHT = 0.3;
+  var LASTING_SHIFT_BY_IMPACT = { "-2": 0.05, "-1": 0.025, "0": 0, "1": -0.008, "2": -0.02, "3": -0.06 };
+  // How long an event's nudge lasts, and a catastrophe's dip, in the history's own years (a fast sweep passes them fast).
+  var LASTING_SHIFT_MEMORY_YEARS = 6;
+  var MAXIMUM_LASTING_SHIFT = 0.12;
+  var CATASTROPHE_DIP = 0.15;
+  var CATASTROPHE_DIP_MEMORY_YEARS = 2;
+  var MAXIMUM_CATASTROPHE_DIP = 0.2;
+  var NUDGE_ONSET_YEARS = 0.5;
+  var ENDING_LIVABILITY = { butlerian_accord: 0.86, corporate_dominion: 0.5, silicon_ascendancy: 0.4, panopticon_peace: 0.36, great_collapse: 0.04 };
+  var ENDING_SETTLE_BEATS = 1.5;
+  var LIGHT_SHEET_COLOR = "#f4f0e6";
+  var DARK_SHEET_COLOR = "#141210";
+  // Darkening starts slowly: a troubled world is dusky; only a near-unlivable one goes dark.
+  var DARKENING_CURVE_EXPONENT = 2.2;
+  // The sheet turns to light ink below this luminance and back above the second (a margin, so it never flickers).
+  var DARK_SHEET_ENTER_LUMINANCE = 0.2;
+  var DARK_SHEET_LEAVE_LUMINANCE = 0.26;
+  var lastSheetColor = null;
+  var sheetIsDark = false;
+  function livabilityEntriesOf(span) {
+    if (span.livabilityEntries) return span.livabilityEntries;
+    span.livabilityEntries = { events: [], ending: null };
+    span.steps.forEach(function (step) {
+      if (step.kind !== "event" && step.kind !== "ending") return;
+      var node = prologueNodeById[step.nodeId] || unionNode(step.nodeId);
+      if (!node) return;
+      if (step.kind === "ending") { span.livabilityEntries.ending = { appearAt: span.appear[step.nodeId], livability: ENDING_LIVABILITY[node.endingKey] }; return; }
+      var rating = ratingOf(step.nodeId);
+      if (!rating || typeof step.year !== "number") return;
+      span.livabilityEntries.events.push({ year: step.year, impact: rating.impact, isCatastrophe: darknessOf(node).isCatastrophe });
+    });
+    return span.livabilityEntries;
+  }
+  function worldLivabilityAt(world, year) {
+    if (!world || !world.length || year === null) return NEUTRAL_LIVABILITY;
+    var sampleIndex = 0;
+    while (sampleIndex < world.length - 1 && world[sampleIndex + 1][0] <= year) sampleIndex++;
+    var sample = world[sampleIndex];
+    var nextSample = world[Math.min(world.length - 1, sampleIndex + 1)];
+    var share = nextSample[0] > sample[0] ? Math.min(1, Math.max(0, (year - sample[0]) / (nextSample[0] - sample[0]))) : 0;
+    var aiRisk = sample[1] + (nextSample[1] - sample[1]) * share;
+    var globalTension = sample[2] + (nextSample[2] - sample[2]) * share;
+    return 1 - AI_RISK_WEIGHT * aiRisk / 100 - GLOBAL_TENSION_WEIGHT * globalTension / 100;
+  }
+  function livabilityAt(span, localBeat, year) {
+    var iteration = span.iteration || null;
+    var livability = span.isPrologue ? REAL_PAST_LIVABILITY : worldLivabilityAt(iteration && iteration.world, year);
+    var entries = livabilityEntriesOf(span);
+    var lastingShift = 0;
+    var catastropheDip = 0;
+    entries.events.forEach(function (entry) {
+      if (year === null) return;
+      var ageYears = year - entry.year;
+      if (ageYears < 0) return;
+      var onset = Math.min(1, ageYears / NUDGE_ONSET_YEARS);
+      lastingShift += onset * (LASTING_SHIFT_BY_IMPACT[String(entry.impact)] || 0) * Math.exp(-ageYears / LASTING_SHIFT_MEMORY_YEARS);
+      if (entry.isCatastrophe) catastropheDip += onset * CATASTROPHE_DIP * Math.exp(-ageYears / CATASTROPHE_DIP_MEMORY_YEARS);
+    });
+    // Many small harms add up, but never past a bound: the world measures carry the long trend.
+    livability += MAXIMUM_LASTING_SHIFT * Math.tanh(lastingShift / MAXIMUM_LASTING_SHIFT);
+    // Catastrophes close together deepen the dip, up to a bound.
+    livability -= MAXIMUM_CATASTROPHE_DIP * Math.tanh(catastropheDip / MAXIMUM_CATASTROPHE_DIP);
+    if (entries.ending && entries.ending.livability !== undefined && localBeat >= entries.ending.appearAt) {
+      var settled = Math.min(1, (localBeat - entries.ending.appearAt) / ENDING_SETTLE_BEATS);
+      livability += (entries.ending.livability - livability) * settled;
+    }
+    return Math.min(1, Math.max(0, livability));
+  }
+  function hexToRgb(hexColor) { return [1, 3, 5].map(function (offset) { return parseInt(hexColor.slice(offset, offset + 2), 16); }); }
+  function mixColors(fromHex, toHex, share) {
+    var fromRgb = hexToRgb(fromHex);
+    var toRgb = hexToRgb(toHex);
+    return fromRgb.map(function (channel, channelIndex) { return Math.round(channel + (toRgb[channelIndex] - channel) * share); });
+  }
+  function relativeLuminance(rgb) {
+    var linear = rgb.map(function (channel) { var unit = channel / 255; return unit <= 0.03928 ? unit / 12.92 : Math.pow((unit + 0.055) / 1.055, 2.4); });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  }
+  // Above the neutral level the paper lightens toward cream; below it, it darkens, slowly at first.
+  function updateSheetMood(span, localBeat, year) {
+    var livability = span ? livabilityAt(span, localBeat, year) : NEUTRAL_LIVABILITY;
+    var sheetRgb = livability >= NEUTRAL_LIVABILITY
+      ? mixColors(PAPER_COLOR, LIGHT_SHEET_COLOR, (livability - NEUTRAL_LIVABILITY) / (1 - NEUTRAL_LIVABILITY))
+      : mixColors(PAPER_COLOR, DARK_SHEET_COLOR, Math.pow((NEUTRAL_LIVABILITY - livability) / NEUTRAL_LIVABILITY, DARKENING_CURVE_EXPONENT));
+    var sheetColor = "rgb(" + sheetRgb.join(", ") + ")";
+    if (sheetColor === lastSheetColor) return;
+    lastSheetColor = sheetColor;
+    document.documentElement.style.setProperty("--sheet", sheetColor);
+    var luminance = relativeLuminance(sheetRgb);
+    if (!sheetIsDark && luminance < DARK_SHEET_ENTER_LUMINANCE) sheetIsDark = true;
+    else if (sheetIsDark && luminance > DARK_SHEET_LEAVE_LUMINANCE) sheetIsDark = false;
+    document.body.classList.toggle("sheet-dark", sheetIsDark);
   }
   function plainLabelText(label) { return String(label || "").replace(/\n/g, " "); }
 
@@ -249,7 +397,7 @@
       var openMarker = createSvgElement("marker", { id: markerSpec[0], viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "9", markerHeight: "9", orient: "auto-start-reverse", markerUnits: "userSpaceOnUse" }, definitions);
       createSvgElement("path", { d: "M0.5 0.8 L9.5 5 L0.5 9.2", fill: "none", stroke: markerSpec[1], "stroke-width": "1.4", "stroke-linejoin": "miter" }, openMarker);
     });
-    createSvgElement("rect", { x: -4000, y: -4000, width: WORLD_WIDTH + 8000, height: WORLD_HEIGHT + 8000, fill: PAPER_COLOR }, layers.paper);
+    createSvgElement("rect", { "class": "sheet-fill", x: -4000, y: -4000, width: WORLD_WIDTH + 8000, height: WORLD_HEIGHT + 8000, fill: PAPER_COLOR }, layers.paper);
     createSvgElement("rect", { x: -4000, y: -4000, width: WORLD_WIDTH + 8000, height: WORLD_HEIGHT + 8000, fill: "url(#grain)" }, layers.paper);
   }
   var headerTopPixels = TOP_PIXELS - 150;
@@ -1806,12 +1954,16 @@
   // An upstream outside the view gets a temporary stand-in where its arrow enters the view,
   // at the upper end of the visible part of the arrow; it goes when the highlighting is over.
   var PROXY_MARGIN_PIXELS = 18;
-  // The wash behind a stand-in: a darker paper than the sheet, and how far it reaches past the drawing.
-  var PROXY_WASH_COLOR = "#c9bea6";
+  // The wash behind a stand-in: the sheet's own paper, and how far it reaches past the drawing.
+  var PROXY_WASH_COLOR = PAPER_COLOR;
   var PROXY_WASH_PADDING_PIXELS = 10;
-  var PROXY_PATH_SAMPLE_COUNT = 80;
-  var PROXY_SLIDE_STEP_PIXELS = 20;
-  var PROXY_SEARCH_RADIUS_PIXELS = 260;
+  // Steps along the arrow when looking for a place; the gap between a stand-in's foot and its arrow; the shortest
+  // arrow worth showing below it; the spacing of the points the clear arrow is redrawn from.
+  var PROXY_PATH_STEP_PIXELS = 8;
+  var PROXY_ARROW_GAP_PIXELS = 2;
+  var PROXY_MINIMUM_ARROW_PIXELS = 40;
+  // How much further from the origin a stand-in may sit to avoid covering words.
+  var PROXY_CLEAR_SPOT_ALLOWANCE_PIXELS = 120;
   var activeProxies = {};
   function isInsideView(box, view) {
     return box.left >= view.x && box.right <= view.x + view.width && box.top >= view.y && box.bottom <= view.y + view.height;
@@ -1847,58 +1999,40 @@
   }
   // Where the stand-in sits: its words just above the first point of the arrow, from its upper end, at which
   // they fit inside the view without covering other words (failing that, the first point where they fit at all).
+  // Where a stand-in goes: on its arrow, centred on it, its foot (where arrows leave a node) just above the arrow, so
+  // the arrow runs straight on from it to the emerging node; at the point of the line in view nearest to where the
+  // upstream really is (its paper patch keeps it legible if it covers words).
   function proxyPlacementOf(upstreamRecord, edgeRecord, targetRecord, view, obstacleBoxes) {
+    var extents = upstreamRecord.extents;
     var textExtents = upstreamRecord.textExtents;
+    var isTechnology = upstreamRecord.node.kind === "tech";
+    var drawingLeft = isTechnology ? Math.min(extents.left, textExtents.left) : textExtents.left;
+    var drawingRight = isTechnology ? Math.max(extents.right, textExtents.right) : textExtents.right;
+    var drawingTop = Math.min(extents.top, textExtents.top);
+    var drawingFoot = Math.max(extents.outY || extents.bottom, textExtents.bottom);
     var lowestAllowedY = targetRecord.y + targetRecord.extents.top - 12;
-    var firstFit = null;
-    for (var sampleIndex = 0; sampleIndex <= PROXY_PATH_SAMPLE_COUNT; sampleIndex++) {
-      var point = edgeRecord.element.getPointAtLength(edgeRecord.length * sampleIndex / PROXY_PATH_SAMPLE_COUNT);
+    var candidates = [];
+    for (var lengthAlong = 0; lengthAlong <= edgeRecord.length - PROXY_MINIMUM_ARROW_PIXELS; lengthAlong += PROXY_PATH_STEP_PIXELS) {
+      var point = edgeRecord.element.getPointAtLength(lengthAlong);
       if (point.y > lowestAllowedY) break;
-      var anchorY = point.y - 4 - textExtents.bottom;
-      if (anchorY + textExtents.top < view.y + PROXY_MARGIN_PIXELS) continue;
-      if (point.x < view.x + PROXY_MARGIN_PIXELS || point.x > view.x + view.width - PROXY_MARGIN_PIXELS) continue;
-      // The words may slide sideways, as long as the arrow still leaves from under them.
-      var slideLimitPixels = Math.max(0, Math.min(-textExtents.left, textExtents.right) - 14);
-      for (var slideIndex = 0; slideIndex * PROXY_SLIDE_STEP_PIXELS <= 2 * slideLimitPixels; slideIndex++) {
-        var slidePixels = (slideIndex % 2 === 0 ? 1 : -1) * Math.ceil(slideIndex / 2) * PROXY_SLIDE_STEP_PIXELS;
-        var anchorX = point.x + slidePixels;
-        if (anchorX + textExtents.left < view.x + PROXY_MARGIN_PIXELS || anchorX + textExtents.right > view.x + view.width - PROXY_MARGIN_PIXELS) {
-          if (slideIndex === 0 && !firstFit) {
-            var clampedX = Math.min(Math.max(point.x, view.x + PROXY_MARGIN_PIXELS - textExtents.left), view.x + view.width - PROXY_MARGIN_PIXELS - textExtents.right);
-            firstFit = placementAt(clampedX, anchorY, point);
-          }
-          continue;
-        }
-        var placement = placementAt(anchorX, anchorY, point);
-        if (!firstFit) firstFit = placement;
-        if (!isCovering(placement.box)) return placement;
-      }
+      var anchorY = point.y - drawingFoot - PROXY_ARROW_GAP_PIXELS;
+      var box = { left: point.x + drawingLeft, right: point.x + drawingRight, top: anchorY + drawingTop, bottom: anchorY + drawingFoot };
+      if (box.top < view.y + PROXY_MARGIN_PIXELS || box.left < view.x + PROXY_MARGIN_PIXELS || box.right > view.x + view.width - PROXY_MARGIN_PIXELS) continue;
+      candidates.push({ x: point.x, y: anchorY, arrowLength: lengthAlong, arrowPoint: { x: point.x, y: point.y }, box: box });
     }
-    if (!firstFit) return null;
-    // Crowded all along the arrow: the nearest free spot to where the arrow enters the view,
-    // joined to the arrow by a short dashed line.
-    var entryPoint = firstFit.arrowPoint;
-    var nearest = null;
-    var nearestDistance = Infinity;
-    for (var candidateY = view.y + PROXY_MARGIN_PIXELS - textExtents.top; candidateY <= entryPoint.y + PROXY_SEARCH_RADIUS_PIXELS; candidateY += 12) {
-      for (var candidateX = entryPoint.x - PROXY_SEARCH_RADIUS_PIXELS * 1.6; candidateX <= entryPoint.x + PROXY_SEARCH_RADIUS_PIXELS * 1.6; candidateX += 20) {
-        if (candidateX + textExtents.left < view.x + PROXY_MARGIN_PIXELS || candidateX + textExtents.right > view.x + view.width - PROXY_MARGIN_PIXELS) continue;
-        if (candidateY + textExtents.bottom > lowestAllowedY) continue;
-        var distance = Math.hypot(candidateX - entryPoint.x, (candidateY + textExtents.bottom - entryPoint.y) * 1.5);
-        if (distance >= nearestDistance || distance > PROXY_SEARCH_RADIUS_PIXELS * 2) continue;
-        var candidate = placementAt(candidateX, candidateY, entryPoint);
-        if (isCovering(candidate.box)) continue;
-        nearest = candidate;
-        nearestDistance = distance;
-      }
-    }
-    if (nearest) nearest.needsConnector = true;
-    return nearest || firstFit;
-    function placementAt(placementX, placementY, arrowPoint) {
-      return { x: placementX, y: placementY, arrowPoint: { x: arrowPoint.x, y: arrowPoint.y }, box: { left: placementX + textExtents.left, right: placementX + textExtents.right, top: placementY + textExtents.top, bottom: placementY + textExtents.bottom } };
-    }
-    function isCovering(box) {
-      return obstacleBoxes.some(function (obstacleBox) { return boxesOverlap(box, obstacleBox, 6); });
+    if (!candidates.length) return null;
+    // As close as the view allows to where the upstream really is (its foot, where its arrow starts): the nearest point
+    // on the line. A spot a little further along that covers no words is taken instead, if there is one.
+    var originX = upstreamRecord.x;
+    var originY = upstreamRecord.y + drawingFoot;
+    candidates.forEach(function (candidate) { candidate.distanceToOrigin = Math.hypot(candidate.arrowPoint.x - originX, candidate.arrowPoint.y - originY); });
+    var nearestDistance = Math.min.apply(null, candidates.map(function (candidate) { return candidate.distanceToOrigin; }));
+    var byDistance = candidates.slice().sort(function (first, second) { return first.distanceToOrigin - second.distanceToOrigin; });
+    var chosen = byDistance.filter(function (candidate) { return candidate.distanceToOrigin <= nearestDistance + PROXY_CLEAR_SPOT_ALLOWANCE_PIXELS && !isCovering(candidate.box); })[0]
+      || byDistance[0];
+    return chosen;
+    function isCovering(candidateBox) {
+      return obstacleBoxes.some(function (obstacleBox) { return boxesOverlap(candidateBox, obstacleBox, 6); });
     }
   }
   function showProxy(proxyKey, upstreamRecord, placement, opacity) {
@@ -1913,32 +2047,26 @@
       Array.prototype.forEach.call(group.querySelectorAll("text"), function (textElement) { if (textElement.textContent === "NEW") textElement.style.display = "none"; });
       layers.proxyNodes.appendChild(group);
       layers.proxyBackings.appendChild(backing);
-      // A stand-in is superimposed (it is not in its own place): its words sit on a wash of darker paper, feathered at
-      // the edge, which also keeps them legible over the linework beneath.
+      // A stand-in is superimposed (it is not in its own place): its words sit on an opaque patch of the sheet's paper
+      // (no blur, so it holds still as the camera moves), which hides the linework beneath. The patch ends at the
+      // stand-in's foot, so its own arrow runs on from there unbroken.
       var washExtents = upstreamRecord.extents;
-      createSvgElement('rect', {
+      var washFoot = Math.max(washExtents.outY || washExtents.bottom, upstreamRecord.textExtents.bottom);
+      createSvgElement("rect", {
         x: (washExtents.left - PROXY_WASH_PADDING_PIXELS).toFixed(1), y: (washExtents.top - PROXY_WASH_PADDING_PIXELS).toFixed(1),
         width: (washExtents.right - washExtents.left + 2 * PROXY_WASH_PADDING_PIXELS).toFixed(1),
-        height: (washExtents.bottom - washExtents.top + 2 * PROXY_WASH_PADDING_PIXELS).toFixed(1),
-        fill: PROXY_WASH_COLOR, 'fill-opacity': '0.92', filter: 'url(#inquiry-feather)',
+        height: (washFoot - washExtents.top + PROXY_WASH_PADDING_PIXELS).toFixed(1),
+        "class": "sheet-fill", fill: PROXY_WASH_COLOR,
       }, backing);
       group.backing = backing;
       proxy = activeProxies[proxyKey] = { group: group, box: placement.box, connector: null };
-      if (placement.needsConnector) {
-        var connectorStartX = Math.min(Math.max(placement.arrowPoint.x, placement.box.left + 10), placement.box.right - 10);
-        var connectorStartY = placement.arrowPoint.y > placement.box.bottom ? placement.box.bottom + 2 : placement.box.top - 2;
-        proxy.connector = createSvgElement("path", {
-          d: "M" + connectorStartX.toFixed(1) + " " + connectorStartY.toFixed(1) + " L" + placement.arrowPoint.x.toFixed(1) + " " + placement.arrowPoint.y.toFixed(1),
-          fill: "none", stroke: RED_COLOR, "stroke-width": "1.2", "stroke-dasharray": "3 4",
-        }, layers.proxyEdges);
-      }
       var transform = "translate(" + placement.x.toFixed(1) + " " + placement.y.toFixed(1) + ")";
       group.setAttribute("transform", transform);
       backing.setAttribute("transform", transform);
     }
-    proxy.group.setAttribute("opacity", opacity.toFixed(3));
-    proxy.group.backing.setAttribute("opacity", opacity.toFixed(3));
-    if (proxy.connector) proxy.connector.setAttribute("opacity", (0.8 * opacity).toFixed(3));
+    // Fully opaque from the moment it appears: a stand-in that faded in would flicker over the lines beneath.
+    proxy.group.setAttribute("opacity", "1");
+    proxy.group.backing.setAttribute("opacity", "1");
     setGroupHighlight(proxy.group, true);
     proxy.isWanted = true;
   }
@@ -2186,6 +2314,7 @@
       cursorYear = wholeYearOf(pixelsToYear(cursorY));
     }
     cursorLine.hidden = cursorY === null;
+    updateSheetMood(overviewMode ? null : isPrologue ? prologueSpan : history, localBeat, cursorY !== null ? pixelsToYear(cursorY) : null);
     var stampText = cursorY !== null ? String(cursorYear) : "";
     if (yearStamp.textContent !== stampText) yearStamp.textContent = stampText;
 
@@ -2249,9 +2378,9 @@
       if (cue.position === undefined && cue.kind !== "ending") return;
       var delaySeconds = Math.max(0, (cue.beat - fromBeat) / Math.max(0.05, eventsPerSecond)) * 0.25;
       var tone = darknessOf(cue.nodeId ? prologueNodeById[cue.nodeId] || unionNode(cue.nodeId) : null);
-      if (cue.kind === "tech") window.HistorySound.technology(cue.position, delaySeconds, { darkness: tone.darkness });
+      if (cue.kind === "tech") window.HistorySound.technology(cue.position, delaySeconds, { darkness: tone.darkness, impact: tone.impact });
       else if (cue.kind === "event") {
-        window.HistorySound.event(cue.position, { isNew: cue.isNew, isDivergence: cue.isDivergence, darkness: tone.darkness, isCatastrophe: tone.isCatastrophe, urgency: tone.urgency }, delaySeconds);
+        window.HistorySound.event(cue.position, { isNew: cue.isNew, isDivergence: cue.isDivergence, darkness: tone.darkness, isCatastrophe: tone.isCatastrophe, urgency: tone.urgency, impact: tone.impact }, delaySeconds);
       }
       else if (cue.kind === "ending") window.HistorySound.ending(cue.endingKey, delaySeconds);
     });
@@ -2639,6 +2768,8 @@
   }
   var INQUIRY_CARD_WIDTH_PIXELS = 300;
   var INQUIRY_CARD_PADDING_PIXELS = 16;
+  // How long the card takes to fade out (its fade in is in style.css).
+  var INQUIRY_FADE_MILLISECONDS = 260;
   // How common a node is across the histories, in words.
   function shareInWords(share) {
     if (share >= 0.75) return "Appears in most histories.";
@@ -2662,17 +2793,25 @@
     };
   }
   function setStepCaption(key, caption) {
-    if (inquiredNodeId && !isPlaying) return;
+    if (inquiredNodeId && !isPlaying && !overviewMode) return;
     setCaption(key, caption);
   }
   function recordOfNode(nodeId, historyIndex) {
-    return staticRecords[nodeId] || (historyIndex >= 0 && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[nodeId]) || null;
+    var record = staticRecords[nodeId] || (historyIndex >= 0 && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[nodeId]) || null;
+    if (record) return record;
+    // A node of another history still on the sheet (the one fading out as the next begins).
+    Object.keys(drawnHistories).forEach(function (drawnIndex) {
+      var candidate = drawnHistories[drawnIndex] && drawnHistories[drawnIndex].records[nodeId];
+      if (!record && candidate && isRecordShown(candidate)) record = candidate;
+    });
+    return record;
   }
   function isRecordShown(record) {
     return record.group.style.display !== "none" && Number(record.group.getAttribute("opacity") || 1) > 0.05;
   }
   function inquiredRecordNow(historyIndex) {
-    if (!inquiredNodeId || isPlaying || !isInspecting) return null;
+    // Whenever play is paused (however it was paused), in either mode; not on the cover.
+    if (!inquiredNodeId || isPlaying || overviewMode) return null;
     var record = recordOfNode(inquiredNodeId, historyIndex);
     return record && isRecordShown(record) ? record : null;
   }
@@ -2725,7 +2864,7 @@
   // The card is drawn in screen pixels and scaled to the camera, so it reads the same at any zoom.
   function buildInquiryCard(record) {
     var group = createSvgElement("g", { "class": "inquiry-card" }, stageElement);
-    var backing = createSvgElement("rect", { fill: PAPER_COLOR, "fill-opacity": "0.96", filter: "url(#inquiry-feather)" }, group);
+    var backing = createSvgElement("rect", { "class": "sheet-fill", fill: PAPER_COLOR, "fill-opacity": "0.96", filter: "url(#inquiry-feather)" }, group);
     var content = createSvgElement("g", {}, group);
     var text = inquiryTextOf(record.node, record.mark);
     var baselineY = 12;
@@ -2740,6 +2879,7 @@
     backing.setAttribute("height", (contentBox.height + 2 * INQUIRY_CARD_PADDING_PIXELS).toFixed(1));
     // The pointer resting on the card keeps the inquiry; a tap on it does not resume play.
     group.addEventListener("mouseleave", function (leaveEvent) {
+      if (group.classList.contains("is-leaving")) return;
       if (leaveEvent.relatedTarget && record.group.contains(leaveEvent.relatedTarget)) return;
       clearInquiry();
     });
@@ -2748,7 +2888,10 @@
   }
   function placeInquiryCard(record) {
     if (inquiryCard && (!record || inquiryCard.nodeId !== record.node.id)) {
-      inquiryCard.group.parentNode.removeChild(inquiryCard.group);
+      // The card fades out (style.css) and is removed once it has gone.
+      var leavingGroup = inquiryCard.group;
+      leavingGroup.classList.add("is-leaving");
+      setTimeout(function () { if (leavingGroup.parentNode) leavingGroup.parentNode.removeChild(leavingGroup); }, INQUIRY_FADE_MILLISECONDS);
       inquiryCard = null;
     }
     if (!record) return;
@@ -2777,7 +2920,7 @@
       if (!isPlaying && !hoverDwellTimer && inquiredNodeId !== node.id) scheduleInquiry(group);
     });
     function describeNode() {
-      if (isInspecting) {
+      if (!overviewMode) {
         inquiredNodeId = node.id;
         render(currentBeat);
       }
@@ -2901,8 +3044,10 @@
 
   function showChoicePanel(kicker, headline, body, meta, buttons, isCompact, isCentred) {
     choicePanel.classList.toggle("is-centred", Boolean(isCentred));
-    // Choosing who to be happens apart from the world: a paper backdrop covers the whole sheet.
-    document.body.classList.toggle("choosing-apart", Boolean(isCentred));
+    // Choosing who to be happens apart from the world: a paper backdrop covers the whole sheet. A turning point's choice
+    // (isCentred "turn") stands in the middle over a lighter veil, the history still faintly behind it.
+    document.body.classList.toggle("choosing-apart", isCentred === true);
+    document.body.classList.toggle("choosing-turn", isCentred === "turn");
     document.getElementById("choice-kicker").textContent = kicker;
     document.getElementById("choice-headline").textContent = headline;
     document.getElementById("choice-body").textContent = body;
@@ -2921,6 +3066,8 @@
       var button = document.createElement("button");
       button.type = "button";
       if (entry.isPrimary) button.className = "primary";
+      // A way out (back to the Glimpses) is quiet: light, not underlined.
+      if (entry.isQuiet) button.className = "quiet";
       var titleElement = document.createElement("strong");
       titleElement.textContent = entry.title;
       button.appendChild(titleElement);
@@ -2939,7 +3086,7 @@
   }
   function hideChoicePanel() {
     choicePanel.hidden = true;
-    document.body.classList.remove("choosing", "choosing-apart");
+    document.body.classList.remove("choosing", "choosing-apart", "choosing-turn");
   }
 
   function enterInterventions(whenReady) {
@@ -2978,7 +3125,7 @@
         onChoose: function () { assignRole(pool); },
       };
     });
-    buttons.push({ title: "Back to Glimpses", detail: "watch the histories", onChoose: backToGlimpses });
+    buttons.push({ title: "Back to Glimpses", detail: "watch the histories", isQuiet: true, onChoose: backToGlimpses });
     showChoicePanel("Interventions", "Who will you be?", "Pick a side. You get one of its roles at random.", "", buttons, false, true);
   }
   function assignRole(pool) {
@@ -3053,7 +3200,7 @@
             detail: option.description || option.category,
             onChoose: function () { chooseOption(optionIndex); },
           };
-        }));
+        }), false, "turn");
       return;
     }
     var ending = story.endings[node.ending];
@@ -3074,7 +3221,7 @@
       [
         { title: "Choose again", isPrimary: true, onChoose: function () { beginIntervention(role, []); } },
         { title: "Another side", onChoose: showRolePicker },
-        { title: "Back to Glimpses", onChoose: backToGlimpses },
+        { title: "Back to Glimpses", isQuiet: true, onChoose: backToGlimpses },
       ], false, true);
   }
   function backToGlimpses() { location.href = location.pathname; }

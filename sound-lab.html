@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sound Lab</title>
+<style>
+  :root { --paper: #d9d2c2; --ink: #1b1a17; --ink-muted: #55514a; --red: #c42f26; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font-family: Jost, Futura, "Century Gothic", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 40px 16px 60px; }
+  h2 { font-family: Oswald, "Arial Narrow", sans-serif; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em; font-size: 24px; margin: 40px 0 6px; }
+  h1 { font-family: Oswald, "Arial Narrow", sans-serif; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em; font-size: 34px; margin: 0 0 6px; }
+  p { margin: 0 0 8px; line-height: 1.5; max-width: 720px; }
+  .muted { color: var(--ink-muted); font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 24px; }
+  .sound-group { margin-top: 18px; }
+  .sound-group h3 { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--red); font-weight: 600; margin: 0 0 4px; }
+  .sound-group .buttons { display: flex; flex-wrap: wrap; gap: 2px 18px; }
+  .sound-group button { text-decoration: none; }
+  .sound-group button .label { text-decoration: underline; text-underline-offset: 4px; }
+  .sound-group button small { display: block; color: var(--ink-muted); font-size: 11px; }
+  th, td { padding: 10px 8px; text-align: center; border-bottom: 1px solid rgba(27, 26, 23, 0.18); }
+  th { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--red); font-weight: 600; }
+  td.name { text-align: left; }
+  td.name strong { display: block; font-size: 15px; }
+  td.name small { color: var(--ink-muted); font-size: 12px; }
+  button { font: inherit; background: transparent; border: 0; color: var(--ink); cursor: pointer; padding: 6px 4px; text-decoration: underline; text-underline-offset: 4px; }
+  button:hover, button:focus-visible { color: var(--red); }
+  button.use { font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; }
+  tr.chosen td.name strong::after { content: "  · in use"; color: var(--red); font-size: 12px; letter-spacing: 0.08em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sound Lab</h1>
+  <p>Every sound of <em>Glimpses of This Century</em>. First each sound as the sheet plays it; then the timbres for the dark chords and for the good ones, to choose from.</p>
+  <p class="muted">Turn your volume up a little: the catastrophes are meant to be heavy.</p>
+
+  <h2>Every sound on the sheet</h2>
+  <p>Each exactly as the sheet plays it, in the timbres now in use (dark: <strong id="dark-in-use"></strong>; good: <strong id="good-in-use"></strong>). An event or technology rated good or bad is heard by its chord; a neutral one by the plain knock or bell.</p>
+  <div id="sheet-sounds"></div>
+
+  <h2>Dark chords: choose a timbre</h2>
+  <p>The worse the event, the lower, louder and more dissonant the chord: <strong>harmful</strong> a minor chord around G2, <strong>grave</strong> a diminished chord with a minor ninth around D2, <strong>catastrophe</strong> a cluster of minor seconds and tritones around A1. Each row plays the same chords in a different timbre. Press <strong>Use</strong> on the one you want; the sheet will play it from then on (in this browser). Or tell me its letter. The last row is the earlier version, for comparison.</p>
+  <table>
+    <thead><tr><th></th><th>Harmful</th><th>Grave</th><th>Catastrophe</th><th>Catastrophe, mourned</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <h2>Good chords: choose a timbre</h2>
+  <p>The better the event, the brighter, fuller and more rhythmic: <strong>good</strong> a major chord with an added ninth around middle C in a short rhythm; <strong>a great good</strong> a wide, open major-ninth chord around G3 in a longer, lilting rhythm.</p>
+  <table>
+    <thead><tr><th></th><th>Good</th><th>A great good</th><th></th></tr></thead>
+    <tbody id="good-rows"></tbody>
+  </table>
+</main>
+<script src="./sound.js"></script>
+<script>
+(function () {
+  "use strict";
+  var sound = window.HistorySound;
+  var TIMBRES = [
+    { key: "organ", name: "A · Organ", detail: "detuned sawtooths beating, ground through distortion, over a sub-bass" },
+    { key: "brass", name: "B · Brass", detail: "a hard stab whose bite closes into darkness" },
+    { key: "strings", name: "C · Strings", detail: "bowed in a nervous tremolo, swelling in" },
+    { key: "piano", name: "D · Low piano", detail: "struck hard at the bottom of the keyboard" },
+    { key: "metal", name: "E · Metal", detail: "an inharmonic clang, a scrape and a falling boom" },
+  ];
+  var MOURNING_ROOT_FREQUENCY = 220;
+  // Browsers start audio only after a click: the first press wakes it, then plays.
+  function withSound(playIt) {
+    sound.setEnabled(true);
+    sound.unlock();
+    setTimeout(playIt, 80);
+  }
+  var rowsElement = document.getElementById("rows");
+  function addButton(cell, label, onPress, className) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    if (className) button.className = className;
+    button.addEventListener("click", onPress);
+    cell.appendChild(button);
+  }
+  function markChosen() {
+    Array.prototype.forEach.call(rowsElement.children, function (row) { row.classList.toggle("chosen", row.dataset.key === sound.chordFamily()); });
+  }
+  TIMBRES.forEach(function (timbre) {
+    var row = document.createElement("tr");
+    row.dataset.key = timbre.key;
+    var nameCell = document.createElement("td");
+    nameCell.className = "name";
+    nameCell.innerHTML = "<strong></strong><small></small>";
+    nameCell.querySelector("strong").textContent = timbre.name;
+    nameCell.querySelector("small").textContent = timbre.detail;
+    row.appendChild(nameCell);
+    [1, 2, 3].forEach(function (impact) {
+      var cell = document.createElement("td");
+      addButton(cell, "Play", function () { withSound(function () { sound.previewChord(timbre.key, impact); }); });
+      row.appendChild(cell);
+    });
+    var mournedCell = document.createElement("td");
+    addButton(mournedCell, "Play", function () { withSound(function () { sound.previewChord(timbre.key, 3); sound.mourning(MOURNING_ROOT_FREQUENCY, 0.4); }); });
+    row.appendChild(mournedCell);
+    var useCell = document.createElement("td");
+    addButton(useCell, "Use", function () { sound.setChordFamily(timbre.key); markChosen(); }, "use");
+    row.appendChild(useCell);
+    rowsElement.appendChild(row);
+  });
+  // The earlier version, for comparison.
+  var earlierRow = document.createElement("tr");
+  var earlierName = document.createElement("td");
+  earlierName.className = "name";
+  earlierName.innerHTML = "<strong>Earlier · Dread</strong><small>the version you found not dark enough</small>";
+  earlierRow.appendChild(earlierName);
+  [0.5, 0.8, 1].forEach(function (darkness) {
+    var cell = document.createElement("td");
+    addButton(cell, "Play", function () { withSound(function () { sound.previewDread(darkness); }); });
+    earlierRow.appendChild(cell);
+  });
+  earlierRow.appendChild(document.createElement("td"));
+  earlierRow.appendChild(document.createElement("td"));
+  rowsElement.appendChild(earlierRow);
+  markChosen();
+
+  // Good sounds.
+  var GOOD_TIMBRES = [
+    { key: "celesta", name: "F · Celesta", detail: "small bright bells rising one by one, then ringing together" },
+    { key: "marimba", name: "G · Marimba", detail: "warm wooden notes in a syncopated figure, played twice" },
+    { key: "harp", name: "H · Harp", detail: "strummed down, up, down" },
+    { key: "pad", name: "I · Warm pad", detail: "a soft swell with a shimmer, over ticks in eighth notes" },
+    { key: "horns", name: "J · Horns", detail: "a soft fanfare: short, short, long" },
+  ];
+  var goodRowsElement = document.getElementById("good-rows");
+  function markGoodChosen() {
+    Array.prototype.forEach.call(goodRowsElement.children, function (row) { row.classList.toggle("chosen", row.dataset.key === sound.goodFamily()); });
+  }
+  GOOD_TIMBRES.forEach(function (timbre) {
+    var row = document.createElement("tr");
+    row.dataset.key = timbre.key;
+    var nameCell = document.createElement("td");
+    nameCell.className = "name";
+    nameCell.innerHTML = "<strong></strong><small></small>";
+    nameCell.querySelector("strong").textContent = timbre.name;
+    nameCell.querySelector("small").textContent = timbre.detail;
+    row.appendChild(nameCell);
+    [-1, -2].forEach(function (impact) {
+      var cell = document.createElement("td");
+      addButton(cell, "Play", function () { withSound(function () { sound.previewGood(timbre.key, impact); }); });
+      row.appendChild(cell);
+    });
+    var useCell = document.createElement("td");
+    addButton(useCell, "Use", function () { sound.setGoodFamily(timbre.key); markGoodChosen(); }, "use");
+    row.appendChild(useCell);
+    goodRowsElement.appendChild(row);
+  });
+  markGoodChosen();
+
+  // Every sound on the sheet, as the sheet calls it (app.js, playCues): the same options, the same timbres in use.
+  var DARKNESS_BY_IMPACT = { "-2": 0, "-1": 0, "0": 0, "1": 0.5, "2": 0.8, "3": 1 };
+  function eventOptions(impact, extra) {
+    var options = { impact: impact, darkness: DARKNESS_BY_IMPACT[String(impact)], isCatastrophe: impact >= 3, urgency: 0 };
+    Object.keys(extra || {}).forEach(function (key) { options[key] = extra[key]; });
+    return options;
+  }
+  var SHEET_SOUND_GROUPS = [
+    { title: "Events, by rating", sounds: [
+      { label: "A great good", detail: "e.g. The Folded Cure", play: function () { sound.event(0.5, eventOptions(-2), 0); } },
+      { label: "Good", detail: "e.g. The EU AI Act", play: function () { sound.event(0.5, eventOptions(-1), 0); } },
+      { label: "Neutral", detail: "e.g. AlphaGo Beats Lee Sedol", play: function () { sound.event(0.5, eventOptions(0), 0); } },
+      { label: "Harmful", detail: "e.g. The Silicon Embargo", play: function () { sound.event(0.5, eventOptions(1), 0); } },
+      { label: "A grave harm", detail: "e.g. The Deepfake Election", play: function () { sound.event(0.5, eventOptions(2), 0); } },
+      { label: "A catastrophe", detail: "e.g. The Engineered Plague, mourned", play: function () { sound.event(0.5, eventOptions(3), 0); } },
+    ] },
+    { title: "Events, what else they can carry", sounds: [
+      { label: "New", detail: "first seen in this history: an added fifth", play: function () { sound.event(0.5, eventOptions(0, { isNew: true }), 0); } },
+      { label: "New, harmful", detail: "an added minor third", play: function () { sound.event(0.5, eventOptions(1, { isNew: true }), 0); } },
+      { label: "Divergence", detail: "where a history leaves the last: a low tritone", play: function () { sound.event(0.5, eventOptions(0, { isDivergence: true }), 0); } },
+      { label: "Pressing", detail: "urgency 1: alarm pulses", play: function () { sound.event(0.5, eventOptions(1, { urgency: 0.5 }), 0); } },
+      { label: "An emergency", detail: "urgency 2: more pulses", play: function () { sound.event(0.5, eventOptions(2, { urgency: 1 }), 0); } },
+      { label: "Mourning alone", detail: "the bell and the cloud", play: function () { sound.mourning(220, 0); } },
+    ] },
+    { title: "Technologies, by rating", sounds: [
+      { label: "A great good", detail: "e.g. AGI Drug Discovery", play: function () { sound.technology(0.5, 0, { impact: -2, darkness: 0 }); } },
+      { label: "Good", detail: "e.g. RLHF & Constitutional AI", play: function () { sound.technology(0.5, 0, { impact: -1, darkness: 0 }); } },
+      { label: "Neutral", detail: "e.g. Transformer Architecture", play: function () { sound.technology(0.5, 0, { impact: 0, darkness: 0 }); } },
+      { label: "Harmful", detail: "no technology is rated just harmful at present", play: function () { sound.technology(0.5, 0, { impact: 1, darkness: 0.5 }); } },
+      { label: "A grave harm", detail: "e.g. Behavioral Machine Learning", play: function () { sound.technology(0.5, 0, { impact: 2, darkness: 0.8 }); } },
+      { label: "The gravest", detail: "e.g. Autonomous Bioweapon Design", play: function () { sound.technology(0.5, 0, { impact: 3, darkness: 1 }); } },
+    ] },
+    { title: "Endings", sounds: [
+      { label: "The Butlerian Accord", play: function () { sound.ending("butlerian_accord", 0); } },
+      { label: "Silicon Ascendancy", play: function () { sound.ending("silicon_ascendancy", 0); } },
+      { label: "Corporate Dominion", play: function () { sound.ending("corporate_dominion", 0); } },
+      { label: "The Panopticon Peace", play: function () { sound.ending("panopticon_peace", 0); } },
+      { label: "The Great Collapse", play: function () { sound.ending("great_collapse", 0); } },
+      { label: "Out of time", detail: "kept for older data", play: function () { sound.ending("time", 0); } },
+      { label: "The government falls", detail: "kept for older data", play: function () { sound.ending("ousted", 0); } },
+    ] },
+    { title: "Other", sounds: [
+      { label: "A decision", detail: "a low drum with a faint gong", play: function () { sound.decision(0); } },
+    ] },
+  ];
+  var sheetSoundsElement = document.getElementById("sheet-sounds");
+  SHEET_SOUND_GROUPS.forEach(function (group) {
+    var groupElement = document.createElement("div");
+    groupElement.className = "sound-group";
+    var heading = document.createElement("h3");
+    heading.textContent = group.title;
+    groupElement.appendChild(heading);
+    var buttonsElement = document.createElement("div");
+    buttonsElement.className = "buttons";
+    group.sounds.forEach(function (entry) {
+      var button = document.createElement("button");
+      button.type = "button";
+      var labelElement = document.createElement("span");
+      labelElement.className = "label";
+      labelElement.textContent = entry.label;
+      button.appendChild(labelElement);
+      if (entry.detail) {
+        var detailElement = document.createElement("small");
+        detailElement.textContent = entry.detail;
+        button.appendChild(detailElement);
+      }
+      button.addEventListener("click", function () { withSound(entry.play); });
+      buttonsElement.appendChild(button);
+    });
+    groupElement.appendChild(buttonsElement);
+    sheetSoundsElement.appendChild(groupElement);
+  });
+  // The timbres in use, named, and kept up to date as they are chosen below.
+  var TIMBRE_NAMES = {};
+  TIMBRES.concat(GOOD_TIMBRES).forEach(function (timbre) { TIMBRE_NAMES[timbre.key] = timbre.name; });
+  function showTimbresInUse() {
+    document.getElementById("dark-in-use").textContent = TIMBRE_NAMES[sound.chordFamily()] || sound.chordFamily();
+    document.getElementById("good-in-use").textContent = TIMBRE_NAMES[sound.goodFamily()] || sound.goodFamily();
+  }
+  showTimbresInUse();
+  document.addEventListener("click", function () { setTimeout(showTimbresInUse, 0); });
+})();
+</script>
+</body>
+</html>

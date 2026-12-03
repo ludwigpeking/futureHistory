@@ -3,6 +3,8 @@
 :root {
   --wall: #c5c7c1;
   --paper: #d9d2c2;
+  /* The sheet's paper now: lighter or darker with the mood of the history (app.js, updateSheetMood). */
+  --sheet: #d9d2c2;
   --panel: rgba(217, 210, 194, 0.93);
   --panel-rule: rgba(27, 26, 23, 0.22);
   --ink: #1b1a17;
@@ -23,11 +25,14 @@
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body { background: var(--wall); color: var(--ink); font-family: var(--font-chart); font-size: 15px; line-height: 1.5; }
 
-#stage { position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; height: 100dvh; background: var(--paper); touch-action: none; }
+#stage { position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; height: 100dvh; background: var(--sheet); touch-action: none; }
 /* The sheet is dragged, not selected: its words never take a text selection, and none starts from it. */
 #stage, #stage * { -webkit-user-select: none; user-select: none; }
 body.panning { -webkit-user-select: none; user-select: none; }
-.inquiry-card { cursor: help; }
+.inquiry-card { cursor: help; animation: inquiry-in 0.3s ease; transition: opacity 0.26s ease; }
+/* The card fades in over the node and fades out when the inquiry ends; while leaving it takes no pointer. */
+.inquiry-card.is-leaving { opacity: 0; pointer-events: none; }
+@keyframes inquiry-in { from { opacity: 0; } to { opacity: 1; } }
 body.panning .inquiry-card { cursor: grabbing; }
 /* Looking around while paused: the sheet can be dragged. */
 body.inspecting #stage { cursor: grab; }
@@ -198,6 +203,9 @@ body:not(.ui-hidden) .choice-panel { bottom: 64px; }
 .choice-options button strong { font-weight: 600; font-size: 14.5px; line-height: 1.25; }
 .choice-options button small { font-size: 11.5px; color: var(--ink-muted); line-height: 1.35; }
 .choice-options button.primary { color: var(--barr-red); }
+/* A choice is underlined, so it reads as something to click; a way out is light and plain. */
+.choice-options button strong { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.choice-options button.quiet strong { font-weight: 300; text-decoration: none; }
 .choice-options.compact { gap: 6px 18px; }
 .choice-options.compact button { flex-basis: 150px; }
 .choice-options.compact button { padding: 4px 0; gap: 1px; }
@@ -210,8 +218,8 @@ body:not(.ui-hidden) .masthead,
 body:not(.ui-hidden) .tally-card,
 body:not(.ui-hidden) .caption-card,
 body:not(.ui-hidden) .transport {
-  background: rgba(217, 210, 194, 0.9);
-  box-shadow: 0 0 16px 10px rgba(217, 210, 194, 0.9);
+  background: color-mix(in srgb, var(--sheet) 90%, transparent);
+  box-shadow: 0 0 16px 10px color-mix(in srgb, var(--sheet) 90%, transparent);
   -webkit-backdrop-filter: blur(3px);
   backdrop-filter: blur(3px);
 }
@@ -225,3 +233,42 @@ body.choosing-apart::before {
   animation: backdrop-in 0.45s ease both;
 }
 @keyframes backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* ── The sheet's mood ──────────────────────────────────────────────────────
+   Paper surfaces (the sheet, the inquiry card, the stand-ins' patches) take the sheet's colour. On a dark sheet the
+   ink turns light: words, arcs, arrows, heads and traces; red stays red. */
+.sheet-fill { fill: var(--sheet, #d9d2c2); }
+#stage text, #stage tspan { transition: fill 0.6s ease; }
+body.sheet-dark { --ink: #ece6d8; --ink-muted: #b9b2a2; }
+body.sheet-dark .layer-staticNodes text, body.sheet-dark .layer-liveNodes text, body.sheet-dark .layer-proxyNodes text { fill: #b9b2a2; }
+body.sheet-dark #stage .is-highlighted text, body.sheet-dark #stage .is-highlighted tspan { fill: #ffffff; }
+body.sheet-dark .layer-staticNodes path, body.sheet-dark .layer-liveNodes path, body.sheet-dark .layer-proxyNodes path { stroke: #b9b2a2; }
+body.sheet-dark #stage .is-highlighted path { stroke: #ffffff; }
+body.sheet-dark #stage [stroke="#55514a"] { stroke: #a39c8c; }
+body.sheet-dark #stage [stroke="#000000"] { stroke: #ffffff; }
+body.sheet-dark #stage [stroke="#1b1a17"] { stroke: #e6dfd0; }
+body.sheet-dark #stage [fill="#55514a"] { fill: #a39c8c; }
+body.sheet-dark #stage [fill="#000000"] { fill: #ffffff; }
+body.sheet-dark #stage [fill="#1b1a17"], body.sheet-dark #stage [fill="#1f1d1a"] { fill: #e6dfd0; }
+
+
+/* A turning point's choice: in the middle of the screen, fading in over a veil of the sheet's paper (the history still
+   faintly behind it); its options larger, their underlines glowing red twice to invite the click. */
+body.choosing-turn::before {
+  content: ""; position: fixed; inset: 0; z-index: 3;
+  background: color-mix(in srgb, var(--sheet) 74%, transparent);
+  -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+  animation: backdrop-in 0.6s ease both;
+}
+.choice-panel.is-centred:not([hidden]) { animation: choice-in 0.6s ease both; }
+@keyframes choice-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 14px)); } to { opacity: 1; transform: translate(-50%, -50%); } }
+body.choosing-turn .choice-panel .headline { font-size: clamp(24px, 2.6vw, 32px); }
+body.choosing-turn .choice-options { gap: 14px 40px; margin-top: 12px; }
+body.choosing-turn .choice-options button { flex-basis: 220px; }
+body.choosing-turn .choice-options button strong { font-size: 17px; animation: invite 1.4s ease-in-out 0.7s 2; }
+body.choosing-turn .choice-options button small { font-size: 12.5px; }
+@keyframes invite { 0%, 100% { text-decoration-color: currentColor; } 50% { color: var(--barr-red); text-decoration-color: var(--barr-red); } }
+body.choosing-turn .choice-panel { width: min(900px, calc(100vw - 2 * var(--gutter))); max-width: none; }
+body.choosing-turn .choice-options { flex-wrap: nowrap; }
+body.choosing-turn .choice-options button { flex: 1 1 0; min-width: 0; }
+@media (max-width: 640px) { body.choosing-turn .choice-options { flex-wrap: wrap; } body.choosing-turn .choice-options button { flex-basis: 100%; } }

@@ -354,6 +354,8 @@ function buildIteration(run) {
   steps.push({ kind: 'ending', nodeId: endingStepId, year: run.endYear, edges: endingEdges, marks: terminalRecord && terminalRecord.drivers.length ? [techMark(terminalRecord.drivers[0].tech)] : [] });
   return {
     seed: run.seed, ending: run.ending, endYear: run.endYear,
+    // The world each season, for the sheet's colour: [year, AI risk, global tension], both 0 to 100.
+    world: run.globals.filter(function (sample) { return sample.year <= run.endYear; }).map(function (sample) { return [sample.year, Math.round(sample.aiRisk), Math.round(sample.globalTension)]; }),
     playerSeat: run.protagonistId ? { id: run.protagonistId, name: actorName(run.protagonistId), type: actorTypeOf(run.protagonistId) } : null,
     startingTechs: startingTechs, steps: steps,
   };
