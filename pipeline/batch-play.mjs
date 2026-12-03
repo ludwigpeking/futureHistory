@@ -1,5 +1,6 @@
-// Batch test plays of "The Last Day of AIs" using the game's own engine and bots.
-// Usage: node batch-play.mjs <projectDirectory> <gamesPerEntity> <maxTurns> <outputJsonPath>
+// Batch test plays of "THE LAST DAY OF AIs" using the game's own engine and bots.
+// Usage: node batch-play.mjs <projectDirectory> <gamesPerEntity> <maxTurns|0> <outputJsonPath>
+// One turn is one season; 0 turns means the game's own length. Years in the output are fractional calendar dates.
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
@@ -23,7 +24,8 @@ function listAllActors(world) {
 }
 
 function playOneGame(entityId, seed) {
-  const world = engineModule.createGame(gameData, { playerId: entityId, seed: seed, autoResearch: true, maxTurns: maxTurns });
+  const world = engineModule.createGame(gameData, { playerId: entityId, seed: seed, autoResearch: true, maxTurns: maxTurns || undefined });
+  const dateOfTurn = {};
   const firstTechYear = {};
   const firstTechHolder = {};
   for (const actor of listAllActors(world)) {
@@ -31,8 +33,9 @@ function playOneGame(entityId, seed) {
   }
   const yearlyGlobals = [];
   while (world.status === 'running') {
-    engineModule.playTurnForActor(world, entityId, 'smart');
-    const yearBeforeTurn = world.year;
+    if (engineModule.actsThisSeason(world, entityId)) engineModule.playTurnForActor(world, entityId, 'smart');
+    const yearBeforeTurn = engineModule.calendarDate(world);
+    dateOfTurn[world.turn] = yearBeforeTurn;
     engineModule.endTurn(world, gameData);
     for (const actor of listAllActors(world)) {
       for (const techId of actor.techs) {
@@ -41,13 +44,12 @@ function playOneGame(entityId, seed) {
     }
     yearlyGlobals.push({ year: yearBeforeTurn, agiProgress: world.globals.agiProgress, aiRisk: world.globals.aiRisk, globalTension: world.globals.globalTension });
   }
-  const startYear = world.year - world.turn + 1;
   return {
     entityId: entityId, seed: seed,
-    ending: world.ending, endReason: world.endReason, finalYear: world.year,
+    ending: world.ending, endReason: world.endReason, finalYear: engineModule.calendarDate(world),
     firstTechYear: firstTechYear, firstTechHolder: firstTechHolder,
-    eventsFired: world.stats.eventsFired.map(function (fired) { return { year: startYear + fired.turn - 1, eventId: fired.eventId, targetId: fired.targetId, category: fired.category }; }),
-    regimeChanges: world.stats.regimeChanges.map(function (change) { return { year: startYear + change.turn - 1, countryId: change.countryId, from: change.from, to: change.to, cause: change.cause }; }),
+    eventsFired: world.stats.eventsFired.map(function (fired) { return { year: dateOfTurn[fired.turn], eventId: fired.eventId, targetId: fired.targetId, category: fired.category }; }),
+    regimeChanges: world.stats.regimeChanges.map(function (change) { return { year: dateOfTurn[change.turn], countryId: change.countryId, from: change.from, to: change.to, cause: change.cause }; }),
     warsStarted: world.nextWarId - 2,
     yearlyGlobals: yearlyGlobals,
     finalRegimes: Object.values(world.countries).reduce(function (counts, country) { counts[country.regime] = (counts[country.regime] || 0) + 1; return counts; }, {}),

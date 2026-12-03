@@ -1,4 +1,4 @@
-// The Last Day of AI, drawn after Alfred H. Barr, Jr.'s 1936 chart.
+// Glimpses of This Century: futures played by THE LAST DAY OF AIs, drawn after Alfred H. Barr, Jr.'s 1936 chart.
 // A real prologue (2015–2026) is shared by every history; from 2027 the futures are simulated by the game's engine.
 // Each history is laid out at the years it actually happened, so its path always runs down the sheet in time order;
 // earlier histories stay behind as faint traces. Reads window.storyData (story-data.js).
@@ -22,13 +22,30 @@
 
   var story = window.storyData;
   var prologue = story.prologue;
+  // The futures play in a new order on every load. ?order=fixed keeps the stored order; ?order=<number> gives a
+  // repeatable shuffle (for screenshots and checks).
+  (function shuffleFutures() {
+    var requestedOrder = new URLSearchParams(location.search).get("order");
+    if (requestedOrder === "fixed") return;
+    var shuffleState = requestedOrder !== null && !isNaN(Number(requestedOrder)) ? (Number(requestedOrder) >>> 0) || 1 : null;
+    function randomFraction() {
+      if (shuffleState === null) return Math.random();
+      shuffleState = (shuffleState * 1103515245 + 12345) & 0x7fffffff;
+      return shuffleState / 0x80000000;
+    }
+    var shuffled = story.iterations.slice();
+    for (var index = shuffled.length - 1; index > 0; index--) {
+      var swapIndex = Math.floor(randomFraction() * (index + 1));
+      var held = shuffled[index]; shuffled[index] = shuffled[swapIndex]; shuffled[swapIndex] = held;
+    }
+    story.iterations = shuffled;
+  })();
   var stageElement = document.getElementById("stage");
   var nodeById = {};
   story.nodes.forEach(function (node) { nodeById[node.id] = node; });
   function baseId(nodeId) { return nodeId.split("@")[0]; }
   function unionNode(nodeId) { return nodeById[baseId(nodeId)]; }
   function edgeKindOf(fromId, toId) {
-    if (fromId.indexOf("decision_") === 0) return "decision";
     if (fromId.indexOf("tech_") === 0 && toId.indexOf("tech_") === 0) return "lineage";
     return "activates";
   }
@@ -41,42 +58,94 @@
   //    conditions, then the simulated future from 2027 at its own scale. ─────────────────────────────────
   var PROLOGUE_FIRST_YEAR = 2015;
   var FUTURE_START_YEAR = prologue.futureStartYear;
-  var PROLOGUE_PIXELS_PER_YEAR = 70;
+  var PROLOGUE_PIXELS_PER_YEAR = 95;
   var FUTURE_PIXELS_PER_YEAR = 72;
   var TOP_PIXELS = 330;
   var PROLOGUE_BOTTOM_PIXELS = TOP_PIXELS + (FUTURE_START_YEAR - PROLOGUE_FIRST_YEAR) * PROLOGUE_PIXELS_PER_YEAR;
   // The strip holds technologies the game gives actors at the start that are not part of the real past,
   // stacked by how they build on each other within a history.
-  var deepestStartingChain = 0;
+  // They are the same in every history, so they are drawn once, revealed at the end of the real past.
+  var heldStepById = {};
+  var heldEdges = [];
+  var heldEdgeSeen = {};
   story.iterations.forEach(function (iteration) {
-    var heldIds = {};
-    var heldEdges = [];
     (iteration.startingTechs || []).forEach(function (step) {
-      heldIds[step.nodeId] = true;
-      (step.edges || []).forEach(function (edgeId) { var parts = edgeId.split(">"); heldEdges.push({ from: parts[0], to: parts[1] }); });
+      if (!heldStepById[step.nodeId]) heldStepById[step.nodeId] = step;
+      (step.edges || []).forEach(function (edgeId) {
+        if (heldEdgeSeen[edgeId]) return;
+        heldEdgeSeen[edgeId] = true;
+        var parts = edgeId.split(">");
+        heldEdges.push({ id: edgeId, from: parts[0], to: parts[1], kind: "lineage" });
+      });
     });
-    var depthMemo = {};
-    function chainDepth(techId) {
-      if (depthMemo[techId] !== undefined) return depthMemo[techId];
-      depthMemo[techId] = 0;
-      var deepest = 0;
-      heldEdges.forEach(function (edge) { if (edge.from === techId && heldIds[edge.to]) deepest = Math.max(deepest, 1 + chainDepth(edge.to)); });
-      depthMemo[techId] = deepest;
-      return deepest;
-    }
-    Object.keys(heldIds).forEach(function (techId) { deepestStartingChain = Math.max(deepestStartingChain, chainDepth(techId)); });
   });
-  var STARTING_BAND_PIXELS = 110 + deepestStartingChain * TECH_ABOVE_TECH_PIXELS + 40;
+  var heldDepthMemo = {};
+  function heldChainDepth(techId) {
+    if (heldDepthMemo[techId] !== undefined) return heldDepthMemo[techId];
+    heldDepthMemo[techId] = 0;
+    var deepest = 0;
+    heldEdges.forEach(function (edge) { if (edge.from === techId && heldStepById[edge.to]) deepest = Math.max(deepest, 1 + heldChainDepth(edge.to)); });
+    heldDepthMemo[techId] = deepest;
+    return deepest;
+  }
+  var deepestStartingChain = 0;
+  Object.keys(heldStepById).forEach(function (techId) { deepestStartingChain = Math.max(deepestStartingChain, heldChainDepth(techId)); });
+  // The strip for technologies the game hands out at the start; when every one of them is in the real past, it is not drawn.
+  var HAS_STARTING_STRIP = Object.keys(heldStepById).length > 0;
+  var STARTING_BAND_PIXELS = HAS_STARTING_STRIP ? 110 + deepestStartingChain * TECH_ABOVE_TECH_PIXELS + 40 : 60;
   var FUTURE_TOP_PIXELS = PROLOGUE_BOTTOM_PIXELS + STARTING_BAND_PIXELS;
+  // A crowded future year gets a taller row: its height follows the number of nodes a busy history (the 90th
+  // percentile) places in it, and is never less than FUTURE_PIXELS_PER_YEAR.
+  var ROW_PIXELS_PER_CROWDED_NODE = 14;
+  var CROWDED_HISTORY_SHARE = 0.9;
+  var nodeCountsByYear = {};
+  story.iterations.forEach(function (iteration) {
+    var nodeCountByYear = {};
+    iteration.steps.forEach(function (step) {
+      if (step.year === null || step.year === undefined || step.year < FUTURE_START_YEAR) return;
+      var wholeYear = Math.floor(step.year + 1e-6);
+      nodeCountByYear[wholeYear] = (nodeCountByYear[wholeYear] || 0) + 1;
+    });
+    Object.keys(nodeCountByYear).forEach(function (wholeYear) {
+      (nodeCountsByYear[wholeYear] = nodeCountsByYear[wholeYear] || []).push(nodeCountByYear[wholeYear]);
+    });
+  });
+  function futureRowPixelsOf(wholeYear) {
+    var nodeCounts = nodeCountsByYear[wholeYear];
+    if (!nodeCounts) return FUTURE_PIXELS_PER_YEAR;
+    var sortedCounts = nodeCounts.slice().sort(function (first, second) { return first - second; });
+    var busyHistoryCount = sortedCounts[Math.min(sortedCounts.length - 1, Math.floor(sortedCounts.length * CROWDED_HISTORY_SHARE))];
+    return Math.max(FUTURE_PIXELS_PER_YEAR, busyHistoryCount * ROW_PIXELS_PER_CROWDED_NODE);
+  }
+  var futureRowTopPixelsByYear = {};
+  var futureRowPixelsByYear = {};
+  (function () {
+    var rowTopPixels = 0;
+    for (var wholeYear = FUTURE_START_YEAR; wholeYear <= FUTURE_START_YEAR + 120; wholeYear++) {
+      futureRowTopPixelsByYear[wholeYear] = rowTopPixels;
+      futureRowPixelsByYear[wholeYear] = futureRowPixelsOf(wholeYear);
+      rowTopPixels += futureRowPixelsByYear[wholeYear];
+    }
+  })();
   function yearToPixels(year) {
     if (year < FUTURE_START_YEAR) return TOP_PIXELS + (year - PROLOGUE_FIRST_YEAR) * PROLOGUE_PIXELS_PER_YEAR;
-    return FUTURE_TOP_PIXELS + (year - FUTURE_START_YEAR) * FUTURE_PIXELS_PER_YEAR;
+    var wholeYear = Math.floor(year + 1e-9);
+    return FUTURE_TOP_PIXELS + futureRowTopPixelsByYear[wholeYear] + (year - wholeYear) * futureRowPixelsByYear[wholeYear];
   }
-  var FORK_PIXELS = yearToPixels(story.forkYear);
-  var ENDING_ROW_PIXELS = yearToPixels(2089);
-  var BAND_TOP_PIXELS = ENDING_ROW_PIXELS + 130;
-  var WORLD_HEIGHT = BAND_TOP_PIXELS + 190;
+  // The sheet runs to the five-year mark after the latest history ends, then the row of endings.
+  var LAST_HISTORY_YEAR = story.iterations.reduce(function (latest, iteration) { return Math.max(latest, iteration.endYear); }, FUTURE_START_YEAR);
+  var LAST_SHEET_YEAR = Math.ceil((LAST_HISTORY_YEAR + 0.01) / 5) * 5;
+  var ENDING_ROW_PIXELS = yearToPixels(LAST_SHEET_YEAR + 4);
+  // The sheet ends a little below the row of endings; the title is on the cover, not on the sheet.
+  var WORLD_HEIGHT = ENDING_ROW_PIXELS + 160;
   function embeddedX(node) { return 150 + node.embedX * (WORLD_WIDTH - 300); }
+  // The game plays one season a turn: a simulated date such as 2031.25 is the spring of 2031.
+  var SEASON_NAMES = ["Winter", "Spring", "Summer", "Autumn"];
+  function wholeYearOf(fractionalYear) { return Math.floor(fractionalYear + 0.000001); }
+  function seasonYearText(fractionalYear) {
+    var wholeYear = wholeYearOf(fractionalYear);
+    return SEASON_NAMES[Math.min(3, Math.round((fractionalYear - wholeYear) * 4))] + " " + wholeYear;
+  }
   function monthYearText(fractionalYear) {
     var wholeYear = Math.floor(fractionalYear);
     var monthIndex = Math.min(11, Math.floor((fractionalYear - wholeYear) * 12 + 0.0001));
@@ -89,15 +158,9 @@
     if (parentElement) parentElement.appendChild(element);
     return element;
   }
-  function addText(parentElement, content, attributes, withHalo) {
+  function addText(parentElement, content, attributes) {
     var textElement = createSvgElement("text", attributes, parentElement);
     textElement.textContent = content;
-    if (withHalo) {
-      textElement.setAttribute("stroke", PAPER_COLOR);
-      textElement.setAttribute("stroke-width", "4");
-      textElement.setAttribute("stroke-linejoin", "round");
-      textElement.setAttribute("paint-order", "stroke");
-    }
     return textElement;
   }
   function titleCase(text) { return text.toLowerCase().replace(/(^|\s)\S/g, function (letter) { return letter.toUpperCase(); }); }
@@ -136,41 +199,42 @@
   function drawAxes(layers) {
     var axisFont = { "text-anchor": "middle", "font-family": FONT_FAMILY, "font-weight": "500", "font-size": "19", fill: "#b8463b" };
     function yearLabel(year, text) {
-      addText(layers.yearLabels, text || String(year), Object.assign({ x: 36, y: yearToPixels(year) + 6 }, axisFont), true);
-      addText(layers.yearLabels, text || String(year), Object.assign({ x: WORLD_WIDTH - 36, y: yearToPixels(year) + 6 }, axisFont), true);
+      addText(layers.yearLabels, text || String(year), Object.assign({ x: 36, y: yearToPixels(year) + 6 }, axisFont));
+      addText(layers.yearLabels, text || String(year), Object.assign({ x: WORLD_WIDTH - 36, y: yearToPixels(year) + 6 }, axisFont));
     }
     for (var prologueYear = PROLOGUE_FIRST_YEAR; prologueYear < FUTURE_START_YEAR; prologueYear += 1) yearLabel(prologueYear);
     yearLabel(FUTURE_START_YEAR);
-    for (var futureYear = 2030; futureYear <= 2085; futureYear += 5) yearLabel(futureYear);
-    var headFont = { "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "15", "letter-spacing": "4", fill: "#6d6553" };
-    addText(layers.yearLabels, "TECHNOLOGIES IN ARCS, EVENTS BELOW  ·  FINE ARROWS: WHAT A TECHNOLOGY BUILDS ON  ·  IN RED: WHO REACHED IT FIRST, WHERE AN EVENT FIRED", Object.assign({ x: WORLD_WIDTH / 2, y: headerTopPixels }, headFont));
+    for (var futureYear = 2030; futureYear <= LAST_SHEET_YEAR; futureYear += 5) yearLabel(futureYear);
     var sectionFont = { "font-family": FONT_FAMILY, "font-size": "15", "font-weight": "600", "letter-spacing": "3", fill: RED_COLOR };
-    addText(layers.yearLabels, "THE REAL PAST", Object.assign({ x: 90, y: headerTopPixels + 50 }, sectionFont), true);
+    addText(layers.yearLabels, "THE REAL PAST", Object.assign({ x: 90, y: headerTopPixels + 50 }, sectionFont));
     // The 2027 line: where the real past ends and the simulated futures begin.
     createSvgElement("line", { x1: 70, y1: PROLOGUE_BOTTOM_PIXELS - 20, x2: WORLD_WIDTH - 70, y2: PROLOGUE_BOTTOM_PIXELS - 20, stroke: RED_COLOR, "stroke-width": "1.6" }, layers.axes);
-    addText(layers.yearLabels, FUTURE_START_YEAR + " · THE SIMULATED FUTURES BEGIN", Object.assign({ x: 90, y: PROLOGUE_BOTTOM_PIXELS - 32 }, sectionFont), true);
-    addText(layers.yearLabels, "THE GAME'S STARTING CONDITIONS: TECHNOLOGIES HELD AT THE START", Object.assign({ x: 90, y: PROLOGUE_BOTTOM_PIXELS + 8 }, sectionFont, { "font-size": "12", "font-weight": "500", fill: "#8a5a50" }), true);
-    createSvgElement("line", { x1: 70, y1: FORK_PIXELS - 40, x2: WORLD_WIDTH - 70, y2: FORK_PIXELS - 40, stroke: RED_COLOR, "stroke-width": "1.2", "stroke-dasharray": "2 6" }, layers.axes);
-    addText(layers.yearLabels, story.forkYear + " · " + story.protagonist.name.toUpperCase() + " CHOOSES", Object.assign({ x: 90, y: FORK_PIXELS - 52 }, sectionFont), true);
+    addText(layers.yearLabels, FUTURE_START_YEAR + " · THE SIMULATED FUTURES BEGIN", Object.assign({ x: 90, y: PROLOGUE_BOTTOM_PIXELS - 32 }, sectionFont));
+    if (HAS_STARTING_STRIP) addText(layers.yearLabels, "THE GAME'S STARTING CONDITIONS: TECHNOLOGIES HELD AT THE START", Object.assign({ x: 90, y: PROLOGUE_BOTTOM_PIXELS + 8 }, sectionFont, { "font-size": "12", "font-weight": "500", fill: "#8a5a50" }));
     createSvgElement("line", { x1: 70, y1: ENDING_ROW_PIXELS - 60, x2: WORLD_WIDTH - 70, y2: ENDING_ROW_PIXELS - 60, stroke: INK_COLOR, "stroke-width": "1", "stroke-dasharray": "1 6" }, layers.axes);
-    addText(layers.yearLabels, "ENDINGS SO FAR", Object.assign({ x: 90, y: ENDING_ROW_PIXELS - 72 }, sectionFont), true);
+    addText(layers.yearLabels, "ENDINGS SO FAR", Object.assign({ x: 90, y: ENDING_ROW_PIXELS - 72 }, sectionFont));
   }
-  var bandGroup = null;
-  function buildBand(layers) {
-    bandGroup = createSvgElement("g", {}, layers.axes);
-    createSvgElement("rect", { x: 0, y: BAND_TOP_PIXELS, width: WORLD_WIDTH, height: 190, fill: RED_COLOR }, bandGroup);
-    var title = addText(bandGroup, "THE LAST DAY OF AI", { x: WORLD_WIDTH / 2, y: BAND_TOP_PIXELS + 150, "text-anchor": "middle", "font-family": "Oswald, 'Arial Narrow', sans-serif", "font-size": "156", "font-weight": "600", fill: "#e3dccb", "letter-spacing": "6" });
-    if (title.getComputedTextLength() > 2700) { title.setAttribute("textLength", "2700"); title.setAttribute("lengthAdjust", "spacingAndGlyphs"); }
-  }
+
 
   // ── Node drawings, measured so brackets never touch their text ───────────
   // The actor is a red mark inside the node: who reached a technology first, or where an event fired.
+  // Size of the year-and-place line under every node; the centre year uses the same size.
+  var MARK_FONT_SIZE = "11.5";
   function buildMarkText(group, baselineY, whenText, actorText) {
-    var textElement = createSvgElement("text", { x: 0, y: baselineY, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "11.5", fill: SUB_COLOR, "letter-spacing": "0.3", stroke: PAPER_COLOR, "stroke-width": "4", "stroke-linejoin": "round", "paint-order": "stroke" }, group);
-    var whenSpan = createSvgElement("tspan", {}, textElement);
+    var textElement = createSvgElement("text", { x: 0, y: baselineY, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": MARK_FONT_SIZE, fill: SUB_COLOR, "letter-spacing": "0.3" }, group);
+    // The year in the mark has its own span, so the cursor's year can take its place while the node is being told.
+    var yearMatches = String(whenText).match(/\d{4}/g);
+    var yearText = yearMatches ? yearMatches[yearMatches.length - 1] : "";
+    var yearIndex = yearText ? String(whenText).lastIndexOf(yearText) : -1;
+    var beforeYearSpan = createSvgElement("tspan", {}, textElement);
+    var yearSpan = createSvgElement("tspan", {}, textElement);
+    var afterYearSpan = createSvgElement("tspan", {}, textElement);
     var actorSpan = createSvgElement("tspan", { fill: RED_COLOR, "font-weight": "600", "letter-spacing": "1" }, textElement);
-    whenSpan.textContent = whenText + (actorText ? " · " : "");
+    beforeYearSpan.textContent = yearIndex >= 0 ? whenText.slice(0, yearIndex) : whenText;
+    yearSpan.textContent = yearText;
+    afterYearSpan.textContent = (yearIndex >= 0 ? whenText.slice(yearIndex + yearText.length) : "") + (actorText ? " · " : "");
     actorSpan.textContent = actorText || "";
+    if (yearText) group.markYear = { textElement: textElement, span: yearSpan, firstCharacterIndex: beforeYearSpan.textContent.length, characterCount: yearText.length };
     return textElement;
   }
   // Draws one node with its mark into nodeLayer (its paper backing into backingLayer); returns the drawing and its extents.
@@ -181,7 +245,7 @@
     if (node.kind === "tech") {
       var widestLabel = 0;
       labelLines.forEach(function (lineText, lineIndex) {
-        var lineElement = addText(group, lineText, { x: 0, y: lineIndex * TECH_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "16", "font-weight": "500", "letter-spacing": "0.8", fill: INK_COLOR }, true);
+        var lineElement = addText(group, lineText, { x: 0, y: lineIndex * TECH_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "16", "font-weight": "400", "letter-spacing": "0.8", fill: INK_COLOR });
         widestLabel = Math.max(widestLabel, lineElement.getComputedTextLength());
       });
       var lastBaseline = (labelLines.length - 1) * TECH_LINE_PIXELS;
@@ -194,30 +258,24 @@
       var bowl = createSvgElement("path", { d: "M" + (-bowlHalfWidth) + " " + rimY + " Q0 " + (rimY + 2 * bowlDepth) + " " + bowlHalfWidth + " " + rimY, fill: "none", stroke: INK_COLOR, "stroke-width": "1.5" });
       group.insertBefore(bowl, group.firstChild);
       extents = { left: -bowlHalfWidth, right: bowlHalfWidth, top: -15, bottom: rimY + bowlDepth, inY: -16, outY: rimY + bowlDepth };
-    } else if (node.kind === "decision") {
-      var boxText = addText(group, node.label, { x: 0, y: 5.5, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "15", "font-weight": "500", "letter-spacing": "1", fill: INK_COLOR });
-      var halfBox = boxText.getComputedTextLength() / 2 + 11;
-      var frame = createSvgElement("rect", { x: -halfBox, y: -12, width: halfBox * 2, height: 24, fill: PAPER_COLOR, stroke: INK_COLOR, "stroke-width": "1.7" });
-      group.insertBefore(frame, boxText);
-      extents = { left: -halfBox, right: halfBox, top: -12, bottom: 12, inY: -12, outY: 12 };
     } else if (node.kind === "ending") {
       var widestEnding = 0;
       labelLines.forEach(function (lineText, lineIndex) {
-        var endingLine = addText(group, lineText, { x: 0, y: lineIndex * 21, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "19", "font-weight": "600", "letter-spacing": "1", fill: INK_COLOR }, true);
+        var endingLine = addText(group, lineText, { x: 0, y: lineIndex * 21, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "19", "font-weight": "600", "letter-spacing": "1", fill: INK_COLOR });
         widestEnding = Math.max(widestEnding, endingLine.getComputedTextLength());
       });
       var endingLast = (labelLines.length - 1) * 21;
-      var finaleElement = addText(group, node.finale, { x: 0, y: endingLast + 19, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "12", fill: RED_COLOR, "letter-spacing": "0.6" }, true);
-      group.tallyElement = addText(group, "", { x: 0, y: endingLast + 40, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", fill: INK_COLOR, "letter-spacing": "1" }, true);
+      var finaleElement = addText(group, node.finale, { x: 0, y: endingLast + 19, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "12", fill: RED_COLOR, "letter-spacing": "0.6" });
+      group.tallyElement = addText(group, "", { x: 0, y: endingLast + 40, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", fill: INK_COLOR, "letter-spacing": "1" });
       var halfEnding = Math.max(widestEnding, finaleElement.getComputedTextLength(), 120) / 2;
       extents = { left: -halfEnding, right: halfEnding, top: -17, bottom: endingLast + 46, inY: -18, outY: endingLast + 46 };
     } else {
       var widestEvent = 0;
       labelLines.forEach(function (lineText, lineIndex) {
-        var eventStyle = { x: 0, y: lineIndex * EVENT_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "17", "font-weight": "500", fill: INK_COLOR };
+        var eventStyle = { x: 0, y: lineIndex * EVENT_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "17", "font-weight": "600", fill: INK_COLOR };
         if (node.category === "forecast") eventStyle["font-style"] = "italic";
         if (node.category === "milestone") { eventStyle["font-size"] = "15"; eventStyle["letter-spacing"] = "2.2"; eventStyle["font-weight"] = "600"; }
-        var eventLine = addText(group, node.category === "milestone" ? lineText.toUpperCase() : lineText, eventStyle, true);
+        var eventLine = addText(group, node.category === "milestone" ? lineText.toUpperCase() : lineText, eventStyle);
         widestEvent = Math.max(widestEvent, eventLine.getComputedTextLength());
       });
       var eventLast = (labelLines.length - 1) * EVENT_LINE_PIXELS;
@@ -225,7 +283,7 @@
       var halfEvent = Math.max(widestEvent, eventMark.getComputedTextLength()) / 2;
       // The left side keeps room for the NEW tag, so it never runs into a neighbour.
       extents = { left: -halfEvent - 42, right: halfEvent, top: -15, bottom: eventLast + 20, inY: -16, outY: eventLast + 21 };
-      group.newTag = addText(group, "NEW", { x: -halfEvent - 8, y: 0, "text-anchor": "end", "font-family": FONT_FAMILY, "font-size": "11", "font-weight": "600", "letter-spacing": "1.5", fill: RED_COLOR }, true);
+      group.newTag = addText(group, "NEW", { x: -halfEvent - 8, y: 0, "text-anchor": "end", "font-family": FONT_FAMILY, "font-size": "11", "font-weight": "600", "letter-spacing": "1.5", fill: RED_COLOR });
       group.newTag.style.display = "none";
     }
     // The backing hugs the words only, so arrows are covered by text and nothing else.
@@ -237,11 +295,13 @@
       right: Math.max.apply(null, textBoxes.map(function (box) { return box.x + box.width; })) + 5,
       bottom: Math.max.apply(null, textBoxes.map(function (box) { return box.y + box.height; })) + 2,
     };
-    if (node.kind === "decision") textExtents = { left: extents.left, right: extents.right, top: extents.top, bottom: extents.bottom };
     // Arrows end just above the paper backing, so their tips are never covered by the words.
     extents.inY = Math.min(extents.inY, textExtents.top - 3);
     extents.top = Math.min(extents.top, extents.inY);
-    var backing = createSvgElement("rect", { x: textExtents.left, y: textExtents.top, width: textExtents.right - textExtents.left, height: textExtents.bottom - textExtents.top, rx: "4", fill: PAPER_COLOR }, backingLayer);
+    var backing = createSvgElement("g", {}, backingLayer);
+    textBoxes.forEach(function (lineBox) {
+      createSvgElement("rect", { x: lineBox.x - 3, y: lineBox.y + 1, width: lineBox.width + 6, height: Math.max(1, lineBox.height - 2), rx: "3", fill: PAPER_COLOR }, backing);
+    });
     group.backing = backing;
     return { group: group, extents: extents, textExtents: textExtents };
   }
@@ -249,6 +309,13 @@
     var transform = "translate(" + record.x.toFixed(1) + " " + record.y.toFixed(1) + ")";
     record.group.setAttribute("transform", transform);
     record.group.backing.setAttribute("transform", transform);
+  }
+  // The lowest anchor a node dated `date` may take and still be drawn inside its own calendar year.
+  function lowestYInYearOf(date) {
+    return yearToPixels(Math.floor(date + 1e-6) + 1) - 1;
+  }
+  function highestYInYearOf(date) {
+    return yearToPixels(Math.floor(date + 1e-6));
   }
   function boxesOf(record) {
     record.box = { left: record.x + record.extents.left, right: record.x + record.extents.right, top: record.y + record.extents.top, bottom: record.y + record.extents.bottom };
@@ -258,11 +325,21 @@
   // Sizes depend only on the label and the mark, so they are measured once per combination.
   var measureLayer = null;
   var measuredSizes = {};
+  // Centre of the year inside a node's mark, relative to the node's anchor; null when the mark has no year.
+  function measuredYearCentre(group) {
+    var markYear = group.markYear;
+    if (!markYear) return null;
+    try {
+      var firstCharacterStart = markYear.textElement.getStartPositionOfChar(markYear.firstCharacterIndex);
+      var lastCharacterEnd = markYear.textElement.getEndPositionOfChar(markYear.firstCharacterIndex + markYear.characterCount - 1);
+      return { x: (firstCharacterStart.x + lastCharacterEnd.x) / 2, y: firstCharacterStart.y };
+    } catch (measureError) { return null; }
+  }
   function measuredSize(node, mark) {
     var sizeKey = node.id + "|" + mark.when + "|" + mark.actor;
     if (!measuredSizes[sizeKey]) {
       var drawing = buildNodeDrawing(node, mark, measureLayer, measureLayer);
-      measuredSizes[sizeKey] = { extents: drawing.extents, textExtents: drawing.textExtents };
+      measuredSizes[sizeKey] = { extents: drawing.extents, textExtents: drawing.textExtents, yearCentre: measuredYearCentre(drawing.group) };
       measureLayer.removeChild(drawing.group);
       measureLayer.removeChild(drawing.group.backing);
     }
@@ -277,11 +354,27 @@
     }
     return false;
   }
-  function placeNode(record, placedBoxes, preferredX, preferredY) {
+  function placeNode(record, placedBoxes, preferredX, preferredY, lowestYInOwnYear, highestYInOwnYear) {
     var extents = record.extents;
     var minimumX = FIELD_LEFT - extents.left;
     var maximumX = FIELD_RIGHT - extents.right;
     var startX = Math.min(Math.max(preferredX, minimumX), maximumX);
+    if (lowestYInOwnYear !== undefined) {
+      var widestSideSteps = Math.ceil(2 * (maximumX - minimumX) / 22) + 2;
+      // Candidate heights: from its own date down to the end of its year, then up to the start of its year.
+      var yearCandidateYs = [];
+      for (var downY = preferredY; downY <= lowestYInOwnYear; downY += 6) yearCandidateYs.push(downY);
+      for (var upY = preferredY - 6; highestYInOwnYear !== undefined && upY >= highestYInOwnYear; upY -= 6) yearCandidateYs.push(upY);
+      for (var yearCandidateIndex = 0; yearCandidateIndex < yearCandidateYs.length; yearCandidateIndex++) {
+        var yearCandidateY = yearCandidateYs[yearCandidateIndex];
+        for (var yearSideStep = 0; yearSideStep < widestSideSteps; yearSideStep++) {
+          var yearCandidateX = startX + (yearSideStep % 2 === 0 ? 1 : -1) * Math.ceil(yearSideStep / 2) * 22;
+          if (yearCandidateX < minimumX - 0.5 || yearCandidateX > maximumX + 0.5) continue;
+          var yearBox = { left: yearCandidateX + extents.left, right: yearCandidateX + extents.right, top: yearCandidateY + extents.top, bottom: yearCandidateY + extents.bottom };
+          if (!overlapsAny(yearBox, placedBoxes)) { placedBoxes.push(yearBox); record.x = yearCandidateX; record.y = yearCandidateY; boxesOf(record); return; }
+        }
+      }
+    }
     for (var downStep = 0; downStep < 80; downStep++) {
       var candidateY = preferredY + downStep * 8;
       for (var sideStep = 0; sideStep < 70; sideStep++) {
@@ -334,7 +427,7 @@
     }
     return Object.keys(hitIndexes).length;
   }
-  function routedPath(startPoint, endPoint, fanOffset, obstacles) {
+  function routedPath(startPoint, endPoint, fanOffset, obstacles, tailPixels, arrivalDirection) {
     var waypoints = [startPoint, endPoint];
     for (var attempt = 0; attempt < 10; attempt++) {
       var collision = firstCollision(waypoints, fanOffset, obstacles);
@@ -356,10 +449,41 @@
       var segmentEnd = waypoints[segmentIndex + 1];
       var handle = Math.max(20, (segmentEnd.y - segmentStart.y) * 0.45);
       var segmentFan = segmentIndex === 0 ? fanOffset : 0;
-      pathData += " C" + (segmentStart.x + segmentFan).toFixed(1) + " " + (segmentStart.y + handle).toFixed(1) + " " + segmentEnd.x.toFixed(1) + " " + (segmentEnd.y - handle).toFixed(1) + " " + segmentEnd.x.toFixed(1) + " " + segmentEnd.y.toFixed(1);
+      var firstControlText = (segmentStart.x + segmentFan).toFixed(1) + " " + (segmentStart.y + handle).toFixed(1);
+      if (segmentIndex < waypoints.length - 2) {
+        pathData += " C" + firstControlText + " " + segmentEnd.x.toFixed(1) + " " + (segmentEnd.y - handle).toFixed(1) + " " + segmentEnd.x.toFixed(1) + " " + segmentEnd.y.toFixed(1);
+        continue;
+      }
+      // The last piece: no forced vertical arrival; it comes in along the line from the previous waypoint.
+      var chordX = segmentEnd.x - segmentStart.x;
+      var chordY = segmentEnd.y - segmentStart.y;
+      var chordLength = Math.max(1, Math.hypot(chordX, chordY));
+      var directionX = chordX / chordLength;
+      var directionY = chordY / chordLength;
+      if (arrivalDirection) {
+        directionX = arrivalDirection.x;
+        directionY = arrivalDirection.y;
+      } else {
+        var maximumSideways = Math.sin(MAXIMUM_TOP_ARRIVAL_DEGREES * Math.PI / 180);
+        if (directionY <= 0 || Math.abs(directionX) > maximumSideways) {
+          directionX = (directionX < 0 ? -1 : 1) * Math.min(Math.abs(directionX), maximumSideways);
+          directionY = Math.sqrt(1 - directionX * directionX);
+        }
+      }
+      var tailLength = Math.min(tailPixels || 0, chordLength * 0.6);
+      var curveEndX = segmentEnd.x - directionX * tailLength;
+      var curveEndY = segmentEnd.y - directionY * tailLength;
+      var arrivalHandle = Math.max(16, chordLength * 0.3);
+      pathData += " C" + firstControlText + " " + (curveEndX - directionX * arrivalHandle).toFixed(1) + " " + (curveEndY - directionY * arrivalHandle).toFixed(1) + " " + curveEndX.toFixed(1) + " " + curveEndY.toFixed(1);
+      if (tailLength > 0) pathData += " L" + segmentEnd.x.toFixed(1) + " " + segmentEnd.y.toFixed(1);
     }
     return pathData;
   }
+  var ARROW_TAIL_PIXELS = 14;
+  // An arrow from above enters a label through its top, arriving at most this far from straight down;
+  // an arrow that comes mostly from the side, level, or from below enters the near side, arriving level.
+  var MAXIMUM_TOP_ARRIVAL_DEGREES = 40;
+  var TOP_ENTRY_MAXIMUM_SLOPE = 2.2;
   // Routes a set of edges between placed records: one exit point per source fanning apart, spread entry ports per target.
   function routeEdges(edgeList, recordOf, obstacleRecords) {
     var outgoingBySource = {};
@@ -396,13 +520,19 @@
           obstacles.push(box);
         });
         var pathData;
-        if (endY - startY > 20) {
-          pathData = routedPath({ x: startX, y: startY }, { x: endX, y: endY }, fanByEdge[edge.id] || 0, obstacles);
+        var verticalGap = endY - startY;
+        var entersFromAbove = verticalGap > 12 && Math.abs(endX - startX) <= TOP_ENTRY_MAXIMUM_SLOPE * verticalGap;
+        if (entersFromAbove) {
+          // The curve arrives in its own direction (kept close to straight down) and a short straight piece in that
+          // direction carries the head, so the head lines up with its line and points into the words.
+          pathData = routedPath({ x: startX, y: startY }, { x: endX, y: endY }, fanByEdge[edge.id] || 0, obstacles, ARROW_TAIL_PIXELS);
         } else {
-          var sideX = startX < targetRecord.x ? targetRecord.box.left - 4 : targetRecord.box.right + 4;
-          var middleY = targetRecord.y + (targetRecord.extents.top + targetRecord.extents.bottom) / 2;
-          var reach = Math.max(40, Math.abs(sideX - startX) * 0.35);
-          pathData = "M" + startX.toFixed(1) + " " + startY.toFixed(1) + " C" + startX.toFixed(1) + " " + (startY + 46).toFixed(1) + " " + (sideX + (startX < sideX ? -reach : reach)).toFixed(1) + " " + middleY.toFixed(1) + " " + sideX.toFixed(1) + " " + middleY.toFixed(1);
+          // From the side: into the near side of the words, at their middle, arriving level.
+          var targetTextBox = targetRecord.textBox;
+          var entersFromLeft = startX < (targetTextBox.left + targetTextBox.right) / 2;
+          var sideEndX = entersFromLeft ? targetTextBox.left - 4 : targetTextBox.right + 4;
+          var sideEndY = (targetTextBox.top + targetTextBox.bottom) / 2 + (portIndex - (edgesIn.length - 1) / 2) * 5;
+          pathData = routedPath({ x: startX, y: startY }, { x: sideEndX, y: sideEndY }, fanByEdge[edge.id] || 0, obstacles, ARROW_TAIL_PIXELS, { x: entersFromLeft ? 1 : -1, y: 0 });
         }
         routed.push({ id: edge.id, from: edge.from, to: edge.to, kind: edge.kind, pathData: pathData });
       });
@@ -421,13 +551,10 @@
     var placedBoxes = [];
     function addStatic(node, mark) {
       var drawing = buildNodeDrawing(node, mark, layers.staticNodes, layers.staticBackings);
-      var record = { node: node, mark: mark, group: drawing.group, extents: drawing.extents, textExtents: drawing.textExtents, isStatic: true };
+      var record = { node: node, mark: mark, group: drawing.group, extents: drawing.extents, textExtents: drawing.textExtents, isStatic: true, yearCentre: measuredYearCentre(drawing.group) };
       staticRecords[node.id] = record;
       return record;
     }
-    story.nodes.filter(function (node) { return node.kind === "decision"; }).sort(function (first, second) { return first.order - second.order; }).forEach(function (node) {
-      placeNode(addStatic(node, {}), placedBoxes, embeddedX(node), FORK_PIXELS);
-    });
     story.nodes.filter(function (node) { return node.kind === "ending"; }).sort(function (first, second) { return first.order - second.order; }).forEach(function (node) {
       var record = addStatic(node, {});
       placeNode(record, placedBoxes, embeddedX(node), ENDING_ROW_PIXELS);
@@ -444,32 +571,30 @@
       });
     }
     var prologueEvents = prologue.events.slice().sort(function (first, second) { return first.year - second.year; });
-    // Technologies sit above their first event and above the technologies they lead to.
+    // Every technology sits in its own year, never lifted into an earlier one to stand above what it leads to.
     var preferredTechY = {};
-    prologue.techs.forEach(function (tech) {
-      var eventYs = prologueEvents.filter(function (prologueEvent) { return prologueEvent.techId === tech.id; }).map(function (prologueEvent) { return yearToPixels(prologueEvent.year); });
-      preferredTechY[tech.id] = Math.min(yearToPixels(tech.year), eventYs.length ? Math.min.apply(null, eventYs) - TECH_ABOVE_EVENT_PIXELS : Infinity);
-    });
-    for (var constraintRound = 0; constraintRound < 6; constraintRound++) {
-      prologue.edges.forEach(function (edge) {
-        if (edge.kind === "lineage") preferredTechY[edge.from] = Math.min(preferredTechY[edge.from], preferredTechY[edge.to] - TECH_ABOVE_TECH_PIXELS);
-      });
-    }
+    prologue.techs.forEach(function (tech) { preferredTechY[tech.id] = yearToPixels(tech.year); });
     var highestTechY = Math.min.apply(null, Object.keys(preferredTechY).map(function (techId) { return preferredTechY[techId]; }));
     headerTopPixels = Math.min(TOP_PIXELS - 150, highestTechY - 90);
     prologueEvents.forEach(function (prologueEvent) {
       var record = addStatic(prologueEvent, { when: monthYearText(prologueEvent.year), actor: prologueEvent.place });
-      placeNode(record, placedBoxes, embeddedX({ embedX: prologueX[prologueEvent.techId] }), yearToPixels(prologueEvent.year));
+      placeNode(record, placedBoxes, embeddedX({ embedX: prologueX[prologueEvent.techId] }), yearToPixels(prologueEvent.year), lowestYInYearOf(prologueEvent.year), highestYInYearOf(prologueEvent.year));
     });
     prologue.techs.slice().sort(function (first, second) { return preferredTechY[first.id] - preferredTechY[second.id]; }).forEach(function (tech) {
       var record = addStatic(tech, { when: String(tech.year), actor: tech.actor });
       var eventXs = prologue.events.filter(function (prologueEvent) { return prologueEvent.techId === tech.id; }).map(function (prologueEvent) { return staticRecords[prologueEvent.id].x; });
       var preferredX = eventXs.length ? eventXs.reduce(function (sum, value) { return sum + value; }, 0) / eventXs.length : embeddedX({ embedX: prologueX[tech.id] });
-      placeNode(record, placedBoxes, preferredX, preferredTechY[tech.id]);
+      placeNode(record, placedBoxes, preferredX, preferredTechY[tech.id], lowestYInYearOf(tech.year), highestYInYearOf(tech.year));
+    });
+    Object.keys(heldStepById).sort(function (first, second) { return heldChainDepth(second) - heldChainDepth(first); }).forEach(function (techId) {
+      var heldStep = heldStepById[techId];
+      var record = addStatic(unionNode(techId), (heldStep.marks || [])[0] || { when: "held at the start", actor: "" });
+      placeNode(record, placedBoxes, embeddedX(unionNode(techId)), FUTURE_TOP_PIXELS - 70 - heldChainDepth(techId) * TECH_ABOVE_TECH_PIXELS);
     });
     staticNodes().forEach(positionDrawing);
     staticPlacedBoxes = placedBoxes.slice();
-    var routed = routeEdges(prologue.edges, function (nodeId) { return staticRecords[nodeId]; }, staticNodes());
+    var staticEdgeList = prologue.edges.concat(heldEdges.filter(function (edge) { return staticRecords[edge.from] && staticRecords[edge.to]; }));
+    var routed = routeEdges(staticEdgeList, function (nodeId) { return staticRecords[nodeId]; }, staticNodes());
     routed.forEach(function (routedEdge) {
       var isLineage = routedEdge.kind === "lineage";
       var element = createSvgElement("path", { d: routedEdge.pathData, fill: "none", stroke: INK_COLOR, "stroke-linecap": "round" }, isLineage ? layers.staticLineage : layers.staticEdges);
@@ -481,7 +606,7 @@
   // ── One history laid out at its own years ────────────────────────────────
   function layoutHistory(iteration) {
     var markByNode = {};
-    var allSteps = (iteration.startingTechs || []).concat(iteration.steps);
+    var allSteps = iteration.steps;
     allSteps.forEach(function (step) { (step.marks || []).forEach(function (mark) { if (!markByNode[mark.nodeId]) markByNode[mark.nodeId] = mark; }); });
     var liveRecords = {};
     var eventYears = {};
@@ -502,7 +627,7 @@
       var node = unionNode(nodeId);
       var mark = markByNode[nodeId] || { when: "", actor: "" };
       var size = measuredSize(node, mark);
-      liveRecords[nodeId] = { node: node, mark: mark, extents: size.extents, textExtents: size.textExtents };
+      liveRecords[nodeId] = { node: node, mark: mark, extents: size.extents, textExtents: size.textExtents, yearCentre: size.yearCentre };
       return liveRecords[nodeId];
     }
     Object.keys(eventYears).forEach(liveRecordFor);
@@ -513,9 +638,10 @@
     var placedBoxes = staticPlacedBoxes.slice();
     // Events exactly at their year (they move sideways, never up or down, to make room).
     Object.keys(eventYears).sort(function (first, second) { return eventYears[first] - eventYears[second]; }).forEach(function (eventId) {
-      placeNode(liveRecords[eventId], placedBoxes, embeddedX(unionNode(eventId)), yearToPixels(eventYears[eventId]));
+      placeNode(liveRecords[eventId], placedBoxes, embeddedX(unionNode(eventId)), yearToPixels(eventYears[eventId]), liveRecords[eventId].node.kind === "ending" ? undefined : lowestYInYearOf(eventYears[eventId]), liveRecords[eventId].node.kind === "ending" ? undefined : highestYInYearOf(eventYears[eventId]));
     });
-    // Technologies: at the year they were reached, above the first event they activate and above what they lead to.
+    // Technologies: at the season they were reached, never lifted into an earlier year. Only technologies held at the
+    // start (which have no date) are stacked above the first event they activate and above what they lead to.
     var liveTechIds = Object.keys(liveRecords).filter(function (nodeId) { return liveRecords[nodeId].node.kind === "tech"; });
     var preferredY = {};
     var startingDepth = {};
@@ -535,11 +661,11 @@
       });
       var ceiling = targetYs.length ? Math.min.apply(null, targetYs) - TECH_ABOVE_EVENT_PIXELS : ENDING_ROW_PIXELS - TECH_ABOVE_EVENT_PIXELS;
       if (heldAtStart(techId)) preferredY[techId] = Math.min(ceiling, FUTURE_TOP_PIXELS - 70 - depthBelow(techId) * TECH_ABOVE_TECH_PIXELS);
-      else preferredY[techId] = Math.min(ceiling, yearToPixels(liveRecords[techId].mark.year));
+      else preferredY[techId] = yearToPixels(liveRecords[techId].mark.year);
     });
     for (var constraintRound = 0; constraintRound < 5; constraintRound++) {
       historyEdges.forEach(function (edge) {
-        if (edge.kind === "lineage" && preferredY[edge.from] !== undefined && preferredY[edge.to] !== undefined) {
+        if (edge.kind === "lineage" && preferredY[edge.from] !== undefined && preferredY[edge.to] !== undefined && heldAtStart(edge.from)) {
           preferredY[edge.from] = Math.min(preferredY[edge.from], preferredY[edge.to] - TECH_ABOVE_TECH_PIXELS);
         }
       });
@@ -548,7 +674,7 @@
     liveTechIds.sort(function (first, second) { return preferredY[first] - preferredY[second]; }).forEach(function (techId) {
       var targetXs = historyEdges.filter(function (edge) { return edge.from === techId && edge.kind === "activates" && liveRecords[edge.to]; }).map(function (edge) { return liveRecords[edge.to].x; });
       var preferredX = targetXs.length ? targetXs.reduce(function (sum, value) { return sum + value; }, 0) / targetXs.length : embeddedX(unionNode(techId));
-      placeNode(liveRecords[techId], placedBoxes, preferredX, preferredY[techId]);
+      placeNode(liveRecords[techId], placedBoxes, preferredX, preferredY[techId], heldAtStart(techId) ? undefined : lowestYInYearOf(liveRecords[techId].mark.year), heldAtStart(techId) ? undefined : highestYInYearOf(liveRecords[techId].mark.year));
     });
     var obstacleRecords = staticNodes().concat(Object.keys(liveRecords).map(function (nodeId) { return liveRecords[nodeId]; }));
     var routed = routeEdges(historyEdges, recordOf, obstacleRecords);
@@ -562,6 +688,8 @@
   var stageAspect = 0.6;
   var endingCountsBefore = [];
 
+  // Views of the whole sheet show it edge to edge with a margin, so the year labels on both sides are never cut.
+  var WHOLE_WIDTH_VIEW_PIXELS = WORLD_WIDTH + 100;
   function cameraOn(focusX, focusY, relatedRecords, minimumWidth) {
     var halfWidthNeeded = 0;
     var halfHeightNeeded = 0;
@@ -572,7 +700,7 @@
       halfHeightNeeded = Math.max(halfHeightNeeded, Math.abs(record.box.top - focusY), Math.abs(record.box.bottom - focusY));
     });
     var width = Math.max(minimumWidth, 2 * halfWidthNeeded + 220, (2 * halfHeightNeeded + 200) / stageAspect);
-    width = Math.min(width, minimumWidth > 2000 ? 3300 : 1800);
+    width = Math.min(width, minimumWidth > 2000 ? Math.max(3300, minimumWidth) : 1800);
     return { x: focusX - width / 2, y: focusY - width * stageAspect / 2, width: width, height: width * stageAspect };
   }
 
@@ -580,35 +708,66 @@
     var span = { isPrologue: true, start: 0, steps: [], appear: {}, cues: [] };
     span.steps.push({
       kind: "intro", start: 0, length: 1.4,
-      camera: cameraOn(WORLD_WIDTH / 2, (headerTopPixels + PROLOGUE_BOTTOM_PIXELS) / 2, [], 2900),
+      camera: cameraOn(WORLD_WIDTH / 2, (headerTopPixels + PROLOGUE_BOTTOM_PIXELS) / 2, [], WHOLE_WIDTH_VIEW_PIXELS),
       caption: { kicker: "The real past · " + PROLOGUE_FIRST_YEAR + "–" + (FUTURE_START_YEAR - 1), headline: "What has already happened", body: "Real technologies, when and by whom they were first made, and the familiar events they made possible.", meta: "From " + FUTURE_START_YEAR + " every history is simulated by the game's engine." },
     });
     var localBeat = 1.4;
-    var shown = {};
-    prologue.events.slice().sort(function (first, second) { return first.year - second.year; }).forEach(function (prologueEvent) {
-      var tech = prologueNodeById[prologueEvent.techId];
-      var newTechs = [];
-      function revealTech(techId) {
-        if (shown[techId]) return;
-        prologue.edges.forEach(function (edge) { if (edge.kind === "lineage" && edge.to === techId) revealTech(edge.from); });
-        shown[techId] = true;
-        newTechs.push(techId);
-      }
-      revealTech(tech.id);
-      newTechs.forEach(function (techId, techIndex) {
-        span.appear[techId] = localBeat + 0.4 * techIndex / Math.max(1, newTechs.length);
-        span.cues.push({ beat: localBeat + span.appear[techId] - localBeat, kind: "tech", position: staticRecords[techId].x / WORLD_WIDTH });
-      });
-      span.appear[prologueEvent.id] = localBeat + 0.45;
-      span.cues.push({ beat: localBeat + 0.45, kind: "event", position: staticRecords[prologueEvent.id].x / WORLD_WIDTH });
-      var record = staticRecords[prologueEvent.id];
-      span.steps.push({
-        kind: "event", nodeId: prologueEvent.id, year: Math.floor(prologueEvent.year), start: localBeat, length: 1,
-        camera: cameraOn(record.x, record.y, [record, staticRecords[tech.id]], 1250),
-        caption: { kicker: monthYearText(prologueEvent.year) + " · The real past", headline: plainLabel(prologueEvent), body: prologueEvent.note, meta: "Made possible by " + titleCase(plainLabel(tech)) + ", first made by " + titleCase(tech.actor) + " in " + tech.year + ". " + tech.note },
-      });
-      localBeat += 1;
+    // The real past plays in time order, one item at a time, as the futures do: each technology at its year
+    // (after the ones it builds on), each event at its month. In a year, technologies come before events.
+    var lineageParents = {};
+    prologue.edges.forEach(function (edge) { if (edge.kind === "lineage") (lineageParents[edge.to] = lineageParents[edge.to] || []).push(edge.from); });
+    function lineageDepth(techId) {
+      return (lineageParents[techId] || []).reduce(function (deepest, parentId) { return Math.max(deepest, 1 + lineageDepth(parentId)); }, 0);
+    }
+    var items = prologue.techs.filter(function (tech) { return staticRecords[tech.id]; }).map(function (tech) { return { kind: "tech", node: tech, year: tech.year, rank: 0, depth: lineageDepth(tech.id) }; })
+      .concat(prologue.events.map(function (prologueEvent) { return { kind: "event", node: prologueEvent, year: prologueEvent.year, rank: 1, depth: 0 }; }));
+    items.sort(function (first, second) {
+      return Math.floor(first.year) - Math.floor(second.year) || first.rank - second.rank || first.year - second.year || first.depth - second.depth || staticRecords[first.node.id].x - staticRecords[second.node.id].x;
     });
+    items.forEach(function (item) {
+      var record = staticRecords[item.node.id];
+      if (item.kind === "tech") {
+        var tech = item.node;
+        var parentIds = lineageParents[tech.id] || [];
+        var cameraTarget = cameraOn(record.x + (record.yearCentre ? record.yearCentre.x : 0), record.y + (record.yearCentre ? record.yearCentre.y : 0),
+          parentIds.map(function (parentId) { return staticRecords[parentId]; }).concat([record]), 1250);
+        span.appear[tech.id] = localBeat + 0.2;
+        span.cues.push({ beat: localBeat + 0.2, kind: "tech", position: record.x / WORLD_WIDTH });
+        var parentNames = parentIds.map(function (parentId) { return titleCase(plainLabel(prologueNodeById[parentId])); });
+        span.steps.push({
+          kind: "tech", nodeId: tech.id, year: tech.year, start: localBeat, length: TECH_STEP_BEATS, camera: cameraTarget, relatedIds: parentIds.slice(),
+          caption: { kicker: tech.year + " · The real past · technology", headline: plainLabel(tech), body: tech.note, meta: "First made by " + titleCase(tech.actor) + "." + (parentNames.length ? " Builds on " + parentNames.join(", ") + "." : "") },
+        });
+        localBeat += TECH_STEP_BEATS;
+        return;
+      }
+      var prologueEvent = item.node;
+      var causeTech = prologueNodeById[prologueEvent.techId];
+      span.appear[prologueEvent.id] = localBeat + 0.45;
+      span.cues.push({ beat: localBeat + 0.45, kind: "event", position: record.x / WORLD_WIDTH });
+      span.steps.push({
+        kind: "event", nodeId: prologueEvent.id, year: Math.floor(prologueEvent.year), start: localBeat, length: EVENT_STEP_BEATS, relatedIds: [causeTech.id],
+        camera: cameraOn(record.x + (record.yearCentre ? record.yearCentre.x : 0), record.y + (record.yearCentre ? record.yearCentre.y : 0), [record, staticRecords[causeTech.id]], 1250),
+        caption: { kicker: monthYearText(prologueEvent.year) + " · The real past", headline: plainLabel(prologueEvent), body: prologueEvent.note, meta: "Made possible by " + titleCase(plainLabel(causeTech)) + ", first made by " + titleCase(causeTech.actor) + " in " + causeTech.year + "." },
+      });
+      localBeat += EVENT_STEP_BEATS;
+    });
+    var heldIds = Object.keys(heldStepById).filter(function (techId) { return staticRecords[techId]; })
+      .sort(function (first, second) { return heldChainDepth(second) - heldChainDepth(first) || staticRecords[first].x - staticRecords[second].x; });
+    if (heldIds.length) {
+      var heldRecords = heldIds.map(function (techId) { return staticRecords[techId]; });
+      var revealBeats = 2.6;
+      heldIds.forEach(function (techId, heldIndex) {
+        span.appear[techId] = localBeat + 0.2 + revealBeats * heldIndex / heldIds.length;
+        span.cues.push({ beat: span.appear[techId], kind: "tech", position: staticRecords[techId].x / WORLD_WIDTH });
+      });
+      span.steps.push({
+        kind: "intro", start: localBeat, length: revealBeats + 0.6,
+        camera: cameraOn(WORLD_WIDTH / 2, PROLOGUE_BOTTOM_PIXELS + STARTING_BAND_PIXELS / 2, heldRecords, WHOLE_WIDTH_VIEW_PIXELS),
+        caption: { kicker: "The game's starting conditions", headline: "Technologies held at the start", body: "When the game begins, these technologies are already in the world. Every simulated history starts from them.", meta: "From " + FUTURE_START_YEAR + " each history is a full game played by the game's own engine." },
+      });
+      localBeat += revealBeats + 0.6;
+    }
     span.length = localBeat;
     return span;
   }
@@ -625,26 +784,20 @@
       function recordOf(nodeId) { return staticRecords[nodeId] || { node: unionNode(nodeId) }; }
       var shown = {};
       var previousEventIds = previous ? previous.eventIds : [];
-      var samePast = previous && previous.iteration.seed === iteration.seed;
       history.steps.push({
         kind: "intro", start: 0, length: 1.2,
-        camera: cameraOn(WORLD_WIDTH / 2, FUTURE_TOP_PIXELS + 160, [], 2900),
+        camera: cameraOn(WORLD_WIDTH / 2, FUTURE_TOP_PIXELS + 160, [], WHOLE_WIDTH_VIEW_PIXELS),
         caption: {
-          kicker: "History " + (iterationIndex + 1) + " of " + story.iterations.length + " · seed " + iteration.seed + (iteration.rerollIndex ? " · dice " + iteration.rerollIndex : ""),
-          headline: samePast ? "Same past, " + (previous.iteration.policyId === iteration.policyId ? "new dice" : "a different choice") : "A new future",
-          body: samePast ? "Up to " + story.forkYear + " this history repeats the last one exactly. Watch for where it turns." : "From " + FUTURE_START_YEAR + " the world unfolds differently: a new seed for the game's engine.",
+          kicker: "History " + (iterationIndex + 1) + " of " + story.iterations.length + " · seed " + iteration.seed,
+          headline: "A new future",
+          body: "From " + FUTURE_START_YEAR + " the world unfolds differently: a new seed for the game's engine, every actor played by the game's own bot.",
           meta: previous ? "The last history ended in " + titleCase(story.endings[previous.iteration.ending].label) + "; its path stays behind as a faint trace." : "Every history leaves a trace on the sheet.",
         },
-      });
-      (iteration.startingTechs || []).forEach(function (startingStep, startingIndex) {
-        history.appear[startingStep.nodeId] = 0.25 + 0.85 * startingIndex / Math.max(1, iteration.startingTechs.length);
-        shown[startingStep.nodeId] = true;
-        (startingStep.edges || []).forEach(function (edgeId) { history.edgeAppear[edgeId] = history.appear[startingStep.nodeId]; });
       });
       var localBeat = 1.2;
       var divergenceMarked = false;
       iteration.steps.forEach(function (step) {
-        var stepLength = step.kind === "ending" ? 2.4 : step.kind === "decision" ? 1.3 : step.kind === "tech" ? 0.5 : 1;
+        var stepLength = step.kind === "ending" ? 2.4 : step.kind === "tech" ? TECH_STEP_BEATS : EVENT_STEP_BEATS;
         var stepEdges = step.edges || [];
         var newSources = [];
         stepEdges.forEach(function (edgeId) {
@@ -666,31 +819,28 @@
         var record = recordOf(step.nodeId);
         if (step.kind === "event") history.cues.push({ beat: history.start + localBeat + 0.45, kind: "event", nodeId: step.nodeId, isNew: isNew, isDivergence: isDivergence });
         if (step.kind === "tech") history.cues.push({ beat: history.start + localBeat + 0.2, kind: "tech", nodeId: step.nodeId });
-        if (step.kind === "decision") history.cues.push({ beat: history.start + localBeat + 0.45, kind: "decision" });
         if (step.kind === "ending") history.cues.push({ beat: history.start + localBeat + 0.5, kind: "ending", endingKey: record.node.endingKey });
         var caption;
         var categoryWord = { politics: " · politics", milestone: " · world milestone", forecast: " · forecast" }[record.node.category] || "";
         if (step.kind === "tech") {
           var parentNames = stepEdges.map(function (edgeId) { var parent = prologueNodeById[edgeId.split(">")[0]] || unionNode(edgeId.split(">")[0]); return parent ? titleCase(plainLabel(parent)) : ""; }).filter(Boolean);
           caption = {
-            kicker: step.year + " · History " + (iterationIndex + 1) + " · technology reached",
+            kicker: seasonYearText(step.year) + " · History " + (iterationIndex + 1) + " · technology reached",
             headline: plainLabel(record.node), body: record.node.note,
             meta: (step.holder ? "First reached by " + titleCase(step.holder) + ". " : "") + (parentNames.length ? "Builds on " + parentNames.join(", ") + "." : ""),
           };
         } else if (step.kind === "event") {
           caption = {
-            kicker: step.year + " · History " + (iterationIndex + 1) + categoryWord + (isDivergence ? " · history diverges here" : isNew ? " · new in this history" : ""),
+            kicker: seasonYearText(step.year) + " · History " + (iterationIndex + 1) + categoryWord + (isDivergence ? " · history diverges here" : isNew ? " · new in this history" : ""),
             headline: plainLabel(record.node), body: record.node.note, meta: "Fired in " + step.place + ". " + step.activation,
           };
-        } else if (step.kind === "decision") {
-          caption = { kicker: story.forkYear + " · History " + (iterationIndex + 1), headline: story.protagonist.name + " chooses: " + iteration.policyLabel, body: record.node.note, meta: samePast && previous.iteration.policyId !== iteration.policyId ? "Last time, " + story.protagonist.name + " chose " + previous.iteration.policyLabel.toLowerCase() + "." : "" };
         } else {
           var currentIds = history.eventIds;
           var addedCount = currentIds.filter(function (eventId) { return previousEventIds.indexOf(eventId) < 0; }).length;
           var goneNames = previousEventIds.filter(function (eventId) { return currentIds.indexOf(eventId) < 0; }).map(function (eventId) { return plainLabel(nodeById[eventId]); });
           if (goneNames.length > 8) goneNames = goneNames.slice(0, 8).concat(["and " + (goneNames.length - 8) + " more"]);
           caption = {
-            kicker: step.year + " · The end of history " + (iterationIndex + 1),
+            kicker: seasonYearText(step.year) + " · The end of history " + (iterationIndex + 1),
             headline: titleCase(story.endings[iteration.ending].label),
             body: story.endings[iteration.ending].text,
             meta: previous ? addedCount + " new events since the last history" + (goneNames.length ? "; gone: " + goneNames.join(", ") : "") + ". Ending: " + titleCase(story.endings[previous.iteration.ending].label) + " → " + titleCase(story.endings[iteration.ending].label) + ". Your finale: " + record.node.finale + "." : "Your finale: " + record.node.finale + ".",
@@ -724,7 +874,9 @@
       if (step.kind === "intro") return;
       var record = recordOf(step.nodeId);
       var relatedRecords = step.relatedIds.map(recordOf);
-      step.camera = cameraOn(record.x, record.y, relatedRecords.concat([record]), step.kind === "ending" ? 1500 : step.kind === "tech" ? 1450 : 1250);
+      var focusX = record.yearCentre ? record.x + record.yearCentre.x : record.x;
+      var focusY = record.yearCentre ? record.y + record.yearCentre.y : record.y;
+      step.camera = cameraOn(focusX, focusY, relatedRecords.concat([record]), step.kind === "ending" ? 1500 : step.kind === "tech" ? 1450 : 1250);
     });
     history.cues.forEach(function (cue) { if (cue.nodeId && recordOf(cue.nodeId)) cue.position = recordOf(cue.nodeId).x / WORLD_WIDTH; });
     history.steps.forEach(function (step) { if (step.kind === "ending") history.cues.forEach(function (cue) { if (cue.kind === "ending") cue.endingKey = recordOf(step.nodeId).node.endingKey; }); });
@@ -746,7 +898,7 @@
     (function () {
       var inkPath = "";
       var redPath = "";
-      history.layout.edges.forEach(function (routedEdge) { if (routedEdge.kind === "decision") redPath += routedEdge.pathData + " "; else inkPath += routedEdge.pathData + " "; });
+      history.layout.edges.forEach(function (routedEdge) { inkPath += routedEdge.pathData + " "; });
       var dotPath = "";
       var endPath = "";
       Object.keys(history.layout.records).forEach(function (nodeId) {
@@ -776,13 +928,13 @@
     Object.keys(history.layout.records).forEach(function (nodeId) {
       var layoutRecord = history.layout.records[nodeId];
       var drawing = buildNodeDrawing(layoutRecord.node, layoutRecord.mark, nodeGroup, backingGroup);
-      var record = { node: layoutRecord.node, mark: layoutRecord.mark, group: drawing.group, x: layoutRecord.x, y: layoutRecord.y, extents: layoutRecord.extents };
+      var record = { node: layoutRecord.node, mark: layoutRecord.mark, group: drawing.group, x: layoutRecord.x, y: layoutRecord.y, extents: layoutRecord.extents, textExtents: drawing.textExtents, yearCentre: layoutRecord.yearCentre };
       positionDrawing(record);
       attachHover(record.group, record.node, record.mark);
       drawn.records[nodeId] = record;
     });
     history.layout.edges.forEach(function (routedEdge) {
-      var isRed = routedEdge.kind === "decision";
+      var isRed = false;
       var element = createSvgElement("path", { d: routedEdge.pathData, fill: "none", stroke: isRed ? RED_COLOR : INK_COLOR, "stroke-linecap": "round" }, edgeGroup);
       if (isRed) element.setAttribute("stroke-dasharray", "8 6");
       drawn.edges.push({ edge: routedEdge, element: element, length: element.getTotalLength(), isRed: isRed, isLineage: routedEdge.kind === "lineage" });
@@ -801,10 +953,17 @@
 
   // ── Rendering one moment ──────────────────────────────────────────────────
   var eventsPerSecond = 0.5;
+  // How long a technology or event step lasts, in beats (at the default pace, 0.5 beats a second, one beat is
+  // two seconds): until the camera has stopped and the node has faded in, then a still moment for reading.
+  // The camera travels for at most 0.55 beats; a technology is fully drawn 0.43 beats into its step, an event 0.68.
+  var READING_HOLD_BEATS = 0.5;
+  var TECH_STEP_BEATS = Math.max(0.55, 0.43) + READING_HOLD_BEATS;
+  var EVENT_STEP_BEATS = Math.max(0.55, 0.68) + READING_HOLD_BEATS;
   var overviewMode = true;
   var divergenceMark = null;
   var cursorLine = null;
   var cursorLabel = null;
+  var lastHiddenYearSpan = null;
   var lastCaptionKey = null;
   var lastTraceCount = -1;
   // QA: ?view=x,y,width fixes the overview camera on one region of the sheet.
@@ -853,19 +1012,211 @@
     });
     tallyElement.innerHTML = html;
   }
+  // Two kinds of arrow: technology → technology ("builds on") is a fine solid line with an open head;
+  // technology → event or ending ("made possible") is a line of round dots with a filled head.
+  var EVENT_ARROW_DOT_DIAMETER_PIXELS = 2.6;
+  var EVENT_ARROW_DOT_SPACING_PIXELS = 6.5;
+  var EVENT_ARROW_DOT_PATTERN = "0.01 " + EVENT_ARROW_DOT_SPACING_PIXELS;
+  function partialDotPattern(drawnLength, totalLength) {
+    var dotCount = Math.max(1, Math.ceil(drawnLength / EVENT_ARROW_DOT_SPACING_PIXELS));
+    var pattern = [];
+    for (var dotIndex = 0; dotIndex < dotCount; dotIndex++) pattern.push("0.01", String(EVENT_ARROW_DOT_SPACING_PIXELS));
+    pattern.push("0", (totalLength + EVENT_ARROW_DOT_SPACING_PIXELS).toFixed(1));
+    return pattern.join(" ");
+  }
   function drawOn(edgeRecord, appearAt, localBeat, drawBeats, fadeOpacity) {
     var element = edgeRecord.element;
     var progress = appearAt === undefined ? 0 : Math.min(1, Math.max(0, (localBeat - appearAt) / drawBeats));
     if (progress <= 0 || fadeOpacity <= 0.001) { element.style.display = "none"; return; }
     element.style.display = "";
     element.setAttribute("opacity", (0.92 * fadeOpacity).toFixed(3));
-    element.setAttribute("stroke-width", edgeRecord.isLineage ? "1.4" : "2.2");
-    if (!edgeRecord.isRed) {
+    element.setAttribute("stroke-width", edgeRecord.isLineage ? "1.4" : String(EVENT_ARROW_DOT_DIAMETER_PIXELS));
+    if (edgeRecord.isRed) return;
+    if (edgeRecord.isLineage) {
       element.setAttribute("stroke-dasharray", edgeRecord.length.toFixed(1) + " " + edgeRecord.length.toFixed(1));
       element.setAttribute("stroke-dashoffset", ((1 - progress) * edgeRecord.length).toFixed(1));
+    } else {
+      element.removeAttribute("stroke-dashoffset");
+      element.setAttribute("stroke-dasharray", progress >= 1 ? EVENT_ARROW_DOT_PATTERN : partialDotPattern(edgeRecord.length * progress, edgeRecord.length));
     }
     element.setAttribute("marker-end", progress >= 0.98 ? (edgeRecord.isLineage ? "url(#arrow-open)" : edgeRecord.isRed ? "url(#arrow-red)" : "url(#arrow-ink)") : "");
   }
+  // ── Upstreams of the node being told ──────────────────────────────────────
+  // While a technology or event emerges, what it comes from is fully visible and glows faintly red:
+  // its direct upstreams more clearly, the ones a step further back more faintly.
+  var UPSTREAM_GLOW_STRENGTH_BY_DEPTH = { 1: 0.62, 2: 0.3 };
+  var UPSTREAM_DEPTH_LIMIT = 2;
+  var prologueParentIdsById = {};
+  prologue.edges.forEach(function (edge) { (prologueParentIdsById[edge.to] = prologueParentIdsById[edge.to] || []).push(edge.from); });
+  function parentIdsOfHistory(history) {
+    if (history.parentIdsById) return history.parentIdsById;
+    var parentIdsById = {};
+    Object.keys(prologueParentIdsById).forEach(function (nodeId) { parentIdsById[nodeId] = prologueParentIdsById[nodeId].slice(); });
+    history.steps.forEach(function (historyStep) {
+      if (!historyStep.relatedIds || !historyStep.relatedIds.length) return;
+      parentIdsById[historyStep.nodeId] = (parentIdsById[historyStep.nodeId] || []).concat(historyStep.relatedIds);
+    });
+    history.parentIdsById = parentIdsById;
+    return parentIdsById;
+  }
+  function upstreamDepthsOf(step, parentIdsById) {
+    var depthById = {};
+    var frontier = (step.relatedIds || []).slice();
+    for (var depth = 1; depth <= UPSTREAM_DEPTH_LIMIT && frontier.length; depth++) {
+      var nextFrontier = [];
+      frontier.forEach(function (nodeId) {
+        if (depthById[nodeId] !== undefined || nodeId === step.nodeId) return;
+        depthById[nodeId] = depth;
+        (parentIdsById[nodeId] || []).forEach(function (parentId) { nextFrontier.push(parentId); });
+      });
+      frontier = nextFrontier;
+    }
+    return depthById;
+  }
+  var glowingGroups = [];
+  function setGroupGlow(group, glowStrength) {
+    var filterText = glowStrength > 0.01 ? "drop-shadow(0 0 2.6px rgba(196, 48, 38, " + glowStrength.toFixed(2) + ")) drop-shadow(0 0 7px rgba(196, 48, 38, " + (glowStrength * 0.45).toFixed(2) + "))" : "";
+    if (group.style.filter !== filterText) group.style.filter = filterText;
+  }
+
+  // An upstream outside the view gets a temporary stand-in where its arrow enters the view,
+  // at the upper end of the visible part of the arrow; it goes when the highlighting is over.
+  var PROXY_MARGIN_PIXELS = 18;
+  var PROXY_PATH_SAMPLE_COUNT = 80;
+  var PROXY_SLIDE_STEP_PIXELS = 20;
+  var PROXY_SEARCH_RADIUS_PIXELS = 260;
+  var activeProxies = {};
+  function isInsideView(box, view) {
+    return box.left >= view.x && box.right <= view.x + view.width && box.top >= view.y && box.bottom <= view.y + view.height;
+  }
+  function edgeRecordBetween(fromId, toId, historyIndex) {
+    var candidates = staticEdgeRecords.concat(historyIndex >= 0 && drawnHistories[historyIndex] ? drawnHistories[historyIndex].edges : []);
+    for (var candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
+      if (candidates[candidateIndex].edge.from === fromId && candidates[candidateIndex].edge.to === toId) return candidates[candidateIndex];
+    }
+    return null;
+  }
+  function textBoxOf(record) {
+    return { left: record.x + record.textExtents.left, right: record.x + record.textExtents.right, top: record.y + record.textExtents.top, bottom: record.y + record.textExtents.bottom };
+  }
+  function boxesOverlap(firstBox, secondBox, paddingPixels) {
+    return firstBox.left - paddingPixels < secondBox.right && firstBox.right + paddingPixels > secondBox.left && firstBox.top - paddingPixels < secondBox.bottom && firstBox.bottom + paddingPixels > secondBox.top;
+  }
+  // Words already on screen that a stand-in must not cover: visible nodes, the node being told, other stand-ins,
+  // and the buttons in the top right corner.
+  function proxyObstacleBoxes(view, targetRecord, historyIndex) {
+    var obstacleBoxes = [textBoxOf(targetRecord)];
+    var candidateRecords = staticNodes().concat(historyIndex >= 0 && drawnHistories[historyIndex] ? Object.keys(drawnHistories[historyIndex].records).map(function (nodeId) { return drawnHistories[historyIndex].records[nodeId]; }) : []);
+    var viewBox = { left: view.x, right: view.x + view.width, top: view.y, bottom: view.y + view.height };
+    candidateRecords.forEach(function (record) {
+      if (!record.textExtents || record.group.style.display === "none") return;
+      var box = textBoxOf(record);
+      if (boxesOverlap(box, viewBox, 0)) obstacleBoxes.push(box);
+    });
+    Object.keys(activeProxies).forEach(function (proxyKey) { obstacleBoxes.push(activeProxies[proxyKey].box); });
+    var worldPixelsPerScreenPixel = view.width / Math.max(1, stageElement.clientWidth);
+    obstacleBoxes.push({ left: view.x + view.width - 270 * worldPixelsPerScreenPixel, right: view.x + view.width, top: view.y, bottom: view.y + 62 * worldPixelsPerScreenPixel });
+    return obstacleBoxes;
+  }
+  // Where the stand-in sits: its words just above the first point of the arrow, from its upper end, at which
+  // they fit inside the view without covering other words (failing that, the first point where they fit at all).
+  function proxyPlacementOf(upstreamRecord, edgeRecord, targetRecord, view, obstacleBoxes) {
+    var textExtents = upstreamRecord.textExtents;
+    var lowestAllowedY = targetRecord.y + targetRecord.extents.top - 12;
+    var firstFit = null;
+    for (var sampleIndex = 0; sampleIndex <= PROXY_PATH_SAMPLE_COUNT; sampleIndex++) {
+      var point = edgeRecord.element.getPointAtLength(edgeRecord.length * sampleIndex / PROXY_PATH_SAMPLE_COUNT);
+      if (point.y > lowestAllowedY) break;
+      var anchorY = point.y - 4 - textExtents.bottom;
+      if (anchorY + textExtents.top < view.y + PROXY_MARGIN_PIXELS) continue;
+      if (point.x < view.x + PROXY_MARGIN_PIXELS || point.x > view.x + view.width - PROXY_MARGIN_PIXELS) continue;
+      // The words may slide sideways, as long as the arrow still leaves from under them.
+      var slideLimitPixels = Math.max(0, Math.min(-textExtents.left, textExtents.right) - 14);
+      for (var slideIndex = 0; slideIndex * PROXY_SLIDE_STEP_PIXELS <= 2 * slideLimitPixels; slideIndex++) {
+        var slidePixels = (slideIndex % 2 === 0 ? 1 : -1) * Math.ceil(slideIndex / 2) * PROXY_SLIDE_STEP_PIXELS;
+        var anchorX = point.x + slidePixels;
+        if (anchorX + textExtents.left < view.x + PROXY_MARGIN_PIXELS || anchorX + textExtents.right > view.x + view.width - PROXY_MARGIN_PIXELS) {
+          if (slideIndex === 0 && !firstFit) {
+            var clampedX = Math.min(Math.max(point.x, view.x + PROXY_MARGIN_PIXELS - textExtents.left), view.x + view.width - PROXY_MARGIN_PIXELS - textExtents.right);
+            firstFit = placementAt(clampedX, anchorY, point);
+          }
+          continue;
+        }
+        var placement = placementAt(anchorX, anchorY, point);
+        if (!firstFit) firstFit = placement;
+        if (!isCovering(placement.box)) return placement;
+      }
+    }
+    if (!firstFit) return null;
+    // Crowded all along the arrow: the nearest free spot to where the arrow enters the view,
+    // joined to the arrow by a short dashed line.
+    var entryPoint = firstFit.arrowPoint;
+    var nearest = null;
+    var nearestDistance = Infinity;
+    for (var candidateY = view.y + PROXY_MARGIN_PIXELS - textExtents.top; candidateY <= entryPoint.y + PROXY_SEARCH_RADIUS_PIXELS; candidateY += 12) {
+      for (var candidateX = entryPoint.x - PROXY_SEARCH_RADIUS_PIXELS * 1.6; candidateX <= entryPoint.x + PROXY_SEARCH_RADIUS_PIXELS * 1.6; candidateX += 20) {
+        if (candidateX + textExtents.left < view.x + PROXY_MARGIN_PIXELS || candidateX + textExtents.right > view.x + view.width - PROXY_MARGIN_PIXELS) continue;
+        if (candidateY + textExtents.bottom > lowestAllowedY) continue;
+        var distance = Math.hypot(candidateX - entryPoint.x, (candidateY + textExtents.bottom - entryPoint.y) * 1.5);
+        if (distance >= nearestDistance || distance > PROXY_SEARCH_RADIUS_PIXELS * 2) continue;
+        var candidate = placementAt(candidateX, candidateY, entryPoint);
+        if (isCovering(candidate.box)) continue;
+        nearest = candidate;
+        nearestDistance = distance;
+      }
+    }
+    if (nearest) nearest.needsConnector = true;
+    return nearest || firstFit;
+    function placementAt(placementX, placementY, arrowPoint) {
+      return { x: placementX, y: placementY, arrowPoint: { x: arrowPoint.x, y: arrowPoint.y }, box: { left: placementX + textExtents.left, right: placementX + textExtents.right, top: placementY + textExtents.top, bottom: placementY + textExtents.bottom } };
+    }
+    function isCovering(box) {
+      return obstacleBoxes.some(function (obstacleBox) { return boxesOverlap(box, obstacleBox, 6); });
+    }
+  }
+  function showProxy(proxyKey, upstreamRecord, placement, opacity) {
+    var proxy = activeProxies[proxyKey];
+    if (!proxy) {
+      if (!placement) return;
+      var group = upstreamRecord.group.cloneNode(true);
+      var backing = upstreamRecord.group.backing.cloneNode(true);
+      group.style.display = "";
+      backing.style.display = "";
+      group.removeAttribute("class");
+      Array.prototype.forEach.call(group.querySelectorAll("text"), function (textElement) { if (textElement.textContent === "NEW") textElement.style.display = "none"; });
+      layers.proxyNodes.appendChild(group);
+      layers.proxyBackings.appendChild(backing);
+      group.backing = backing;
+      proxy = activeProxies[proxyKey] = { group: group, box: placement.box, connector: null };
+      if (placement.needsConnector) {
+        var connectorStartX = Math.min(Math.max(placement.arrowPoint.x, placement.box.left + 10), placement.box.right - 10);
+        var connectorStartY = placement.arrowPoint.y > placement.box.bottom ? placement.box.bottom + 2 : placement.box.top - 2;
+        proxy.connector = createSvgElement("path", {
+          d: "M" + connectorStartX.toFixed(1) + " " + connectorStartY.toFixed(1) + " L" + placement.arrowPoint.x.toFixed(1) + " " + placement.arrowPoint.y.toFixed(1),
+          fill: "none", stroke: RED_COLOR, "stroke-width": "1.2", "stroke-dasharray": "3 4",
+        }, layers.proxyEdges);
+      }
+      var transform = "translate(" + placement.x.toFixed(1) + " " + placement.y.toFixed(1) + ")";
+      group.setAttribute("transform", transform);
+      backing.setAttribute("transform", transform);
+    }
+    proxy.group.setAttribute("opacity", opacity.toFixed(3));
+    proxy.group.backing.setAttribute("opacity", opacity.toFixed(3));
+    if (proxy.connector) proxy.connector.setAttribute("opacity", (0.8 * opacity).toFixed(3));
+    setGroupGlow(proxy.group, UPSTREAM_GLOW_STRENGTH_BY_DEPTH[1] * opacity);
+    proxy.isWanted = true;
+  }
+  function removeUnwantedProxies() {
+    Object.keys(activeProxies).forEach(function (proxyKey) {
+      var proxy = activeProxies[proxyKey];
+      if (proxy.isWanted) { proxy.isWanted = false; return; }
+      proxy.group.parentNode.removeChild(proxy.group);
+      proxy.group.backing.parentNode.removeChild(proxy.group.backing);
+      if (proxy.connector) proxy.connector.parentNode.removeChild(proxy.connector);
+      delete activeProxies[proxyKey];
+    });
+  }
+
   function setGroupOpacity(group, opacity) {
     var display = opacity <= 0.001 ? "none" : "";
     group.style.display = display;
@@ -888,12 +1239,16 @@
 
     // Camera, always matching the window's shape.
     var camera;
+    var cameraTravelFraction = 1;
+    var previousStepOnScreen = null;
     if (overviewMode) camera = requestedView || overviewCamera();
     else {
       var previousSpan = historyIndex > 0 ? ensureLayout(histories[historyIndex - 1]) : historyIndex === 0 ? prologueSpan : null;
       var fromCamera = stepIndex === 0 ? (previousSpan ? previousSpan.steps[previousSpan.steps.length - 1].camera : step.camera) : span.steps[stepIndex - 1].camera;
       var travelBeats = Math.min(step.length * 0.6, 1.1 * eventsPerSecond);
       var progress = easeInOut(Math.min(1, Math.max(0, (localBeat - step.start) / Math.max(0.01, travelBeats))));
+      cameraTravelFraction = progress;
+      previousStepOnScreen = stepIndex > 0 ? span.steps[stepIndex - 1] : null;
       camera = {};
       ["x", "y", "width", "height"].forEach(function (keyName) { camera[keyName] = fromCamera[keyName] + (step.camera[keyName] - fromCamera[keyName]) * progress; });
     }
@@ -909,7 +1264,7 @@
       var record = staticRecords[nodeId];
       var kind = record.node.kind;
       var opacity;
-      if (kind === "decision" || kind === "ending") {
+      if (kind === "ending") {
         opacity = isPrologue && !overviewMode ? 0.25 : 0.42;
         if (history && history.appear[nodeId] !== undefined && localBeat >= history.appear[nodeId]) opacity = Math.max(opacity, Math.min(1, (localBeat - history.appear[nodeId]) / fadeBeats));
         if (kind === "ending" && endingReached && history.iteration.ending === record.node.endingKey) opacity = 1;
@@ -931,9 +1286,10 @@
       else {
         edgeRecord.element.style.display = "";
         edgeRecord.element.setAttribute("opacity", "0.55");
-        edgeRecord.element.setAttribute("stroke-width", edgeRecord.isLineage ? "0.9" : "1.2");
-        edgeRecord.element.removeAttribute("stroke-dasharray");
+        edgeRecord.element.setAttribute("stroke-width", edgeRecord.isLineage ? "0.9" : "2");
         edgeRecord.element.removeAttribute("stroke-dashoffset");
+        if (edgeRecord.isLineage) edgeRecord.element.removeAttribute("stroke-dasharray");
+        else edgeRecord.element.setAttribute("stroke-dasharray", EVENT_ARROW_DOT_PATTERN);
         edgeRecord.element.setAttribute("marker-end", edgeRecord.isLineage ? "url(#arrow-open)" : "url(#arrow-ink)");
       }
     });
@@ -975,6 +1331,41 @@
     }
     keepDrawn(keep);
 
+    // Upstreams of the node being told: visible, with a faint red glow that fades in as it emerges.
+    var nowGlowing = [];
+    var tellsNode = !overviewMode && step && (step.kind === "tech" || step.kind === "event" || step.kind === "ending") && step.relatedIds && step.relatedIds.length;
+    if (tellsNode) {
+      var upstreamDepths = upstreamDepthsOf(step, isPrologue ? prologueParentIdsById : parentIdsOfHistory(history));
+      var glowFadeIn = Math.min(1, Math.max(0, (localBeat - step.start) / 0.35));
+      Object.keys(upstreamDepths).forEach(function (nodeId) {
+        var upstreamRecord = staticRecords[nodeId] || (history && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[nodeId]);
+        if (!upstreamRecord) return;
+        var depth = upstreamDepths[nodeId];
+        var minimumOpacity = depth === 1 ? 1 : 0.9;
+        if (Number(upstreamRecord.group.getAttribute("opacity") || 0) < minimumOpacity || upstreamRecord.group.style.display === "none") setGroupOpacity(upstreamRecord.group, minimumOpacity);
+        setGroupGlow(upstreamRecord.group, UPSTREAM_GLOW_STRENGTH_BY_DEPTH[depth] * glowFadeIn);
+        nowGlowing.push(upstreamRecord.group);
+        // A direct upstream outside the view the camera settles on gets a stand-in at the top of its arrow.
+        if (depth !== 1) return;
+        var settledView = { x: step.camera.x, width: step.camera.width, height: step.camera.width * windowAspect };
+        settledView.y = step.camera.y + step.camera.height / 2 - settledView.height / 2;
+        if (isInsideView(textBoxOf(upstreamRecord), settledView)) return;
+        var proxyKey = nodeId + ">" + step.nodeId;
+        // Placed once, when it first appears, and kept still for the rest of the step.
+        var placement = null;
+        if (!activeProxies[proxyKey]) {
+          var targetRecord = staticRecords[step.nodeId] || (history && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[step.nodeId]);
+          var edgeRecord = targetRecord && edgeRecordBetween(nodeId, step.nodeId, historyIndex);
+          if (!edgeRecord || edgeRecord.element.style.display === "none") return;
+          placement = proxyPlacementOf(upstreamRecord, edgeRecord, targetRecord, settledView, proxyObstacleBoxes(settledView, targetRecord, historyIndex));
+        }
+        showProxy(proxyKey, upstreamRecord, placement, Math.min(glowFadeIn, cameraTravelFraction));
+      });
+    }
+    removeUnwantedProxies();
+    glowingGroups.forEach(function (group) { if (nowGlowing.indexOf(group) < 0) setGroupGlow(group, 0); });
+    glowingGroups = nowGlowing;
+
     // The divergence mark sits above the first event this history did not share with the last one.
     var divergenceStep = null;
     if (!overviewMode && history) history.steps.forEach(function (candidate) { if (candidate.isDivergence) divergenceStep = candidate; });
@@ -986,7 +1377,7 @@
     }
 
     // The cursor runs along the year being told; on this sheet that is exactly where the event sits.
-    var showCursor = !overviewMode && (step.kind === "event" || step.kind === "decision" || step.kind === "tech" || step.kind === "ending");
+    var showCursor = !overviewMode && (step.kind === "event" || step.kind === "tech" || step.kind === "ending");
     cursorLine.style.display = showCursor ? "" : "none";
     cursorLabel.style.display = showCursor ? "" : "none";
     if (showCursor) {
@@ -994,10 +1385,36 @@
       var cursorY = cursorRecord.y - 26;
       cursorLine.setAttribute("x1", 70); cursorLine.setAttribute("x2", WORLD_WIDTH - 70);
       cursorLine.setAttribute("y1", cursorY); cursorLine.setAttribute("y2", cursorY);
-      cursorLabel.setAttribute("x", Math.min(WORLD_WIDTH - 80, camera.x + camera.width - 30)); cursorLabel.setAttribute("y", cursorY - 9);
-      cursorLabel.textContent = String(step.year);
+      // While the camera travels, the centre keeps the year it is leaving, then fades to the year it arrives at,
+      // so the centre year always belongs to the node under it.
+      // The centre shows the whole year, as the year in each node's mark does.
+      var leavingYear = previousStepOnScreen && previousStepOnScreen.year !== undefined && previousStepOnScreen.year !== null ? wholeYearOf(previousStepOnScreen.year) : null;
+      var arrivingYear = wholeYearOf(step.year);
+      var showsArrivingYear = cameraTravelFraction >= 0.5 || leavingYear === null;
+      cursorLabel.textContent = String(showsArrivingYear ? arrivingYear : leavingYear);
+      cursorLabel.setAttribute("opacity", Math.min(1, Math.abs(cameraTravelFraction - 0.5) * 2 + (leavingYear === arrivingYear ? 1 : 0)).toFixed(2));
+      // The year stays fixed at the centre of the screen, at the size of the years in the nodes. The camera centres
+      // each node's year on it, so once the camera arrives the two years coincide and the node's own year is hidden.
+      var viewCentre = { x: camera.x + camera.width / 2, y: camera.y + camera.height / 2 };
+      cursorLabel.setAttribute("x", viewCentre.x.toFixed(1));
+      cursorLabel.setAttribute("y", viewCentre.y.toFixed(1));
+      // The node whose year is under the centre (the one the camera left or the one it reached) hides its own year.
+      var hiddenYearSpan = null;
+      var recordsNearCentre = [cursorRecord];
+      if (previousStepOnScreen && previousStepOnScreen.nodeId) recordsNearCentre.push(staticRecords[previousStepOnScreen.nodeId] || (drawnHistories[historyIndex] && drawnHistories[historyIndex].records[previousStepOnScreen.nodeId]));
+      recordsNearCentre.forEach(function (candidateRecord) {
+        if (hiddenYearSpan || !candidateRecord || !candidateRecord.group || !candidateRecord.group.markYear || !candidateRecord.yearCentre) return;
+        var candidateYearX = candidateRecord.x + candidateRecord.yearCentre.x;
+        var candidateYearY = candidateRecord.y + candidateRecord.yearCentre.y;
+        if (Math.abs(candidateYearX - viewCentre.x) < 1.5 && Math.abs(candidateYearY - viewCentre.y) < 1.5) hiddenYearSpan = candidateRecord.group.markYear.span;
+      });
+      if (lastHiddenYearSpan && lastHiddenYearSpan !== hiddenYearSpan) lastHiddenYearSpan.removeAttribute("visibility");
+      if (hiddenYearSpan) hiddenYearSpan.setAttribute("visibility", "hidden");
+      lastHiddenYearSpan = hiddenYearSpan;
+    } else if (lastHiddenYearSpan) {
+      lastHiddenYearSpan.removeAttribute("visibility");
+      lastHiddenYearSpan = null;
     }
-    bandGroup.setAttribute("opacity", overviewMode ? "1" : "0");
 
     if (overviewMode) {
       renderTally(endingCountsBefore[endingCountsBefore.length - 1], null, histories.length);
@@ -1006,13 +1423,13 @@
     } else if (isPrologue) {
       renderTally({}, null, 0);
       setCaption("prologue:" + stepIndex, step.caption);
-      document.getElementById("clock").textContent = "The real past" + (step.year ? " · " + step.year : "");
+      document.getElementById("clock").textContent = "The real past" + (step.year ? " · " + wholeYearOf(step.year) : "");
     } else {
       var liveCounts = Object.assign({}, endingCountsBefore[historyIndex]);
       if (endingReached) liveCounts[history.iteration.ending] = (liveCounts[history.iteration.ending] || 0) + 1;
       renderTally(liveCounts, endingReached ? history.iteration.ending : null, historyIndex + (endingReached ? 1 : 0));
       setCaption(historyIndex + ":" + stepIndex, step.caption);
-      document.getElementById("clock").textContent = "History " + (historyIndex + 1) + " / " + histories.length + (step.year ? " · " + step.year : "");
+      document.getElementById("clock").textContent = "History " + (historyIndex + 1) + " / " + histories.length + (step.year ? " · " + wholeYearOf(step.year) : "");
     }
   }
 
@@ -1047,11 +1464,10 @@
     if (!window.HistorySound || !window.HistorySound.isEnabled()) return;
     var crossed = toBeat >= fromBeat ? cuesBetween(fromBeat, toBeat) : cuesBetween(fromBeat, totalBeats).concat(cuesBetween(-1, toBeat));
     crossed.slice(-6).forEach(function (cue) {
-      if (cue.position === undefined && cue.kind !== "decision" && cue.kind !== "ending") return;
+      if (cue.position === undefined && cue.kind !== "ending") return;
       var delaySeconds = Math.max(0, (cue.beat - fromBeat) / Math.max(0.05, eventsPerSecond)) * 0.25;
       if (cue.kind === "tech") window.HistorySound.technology(cue.position, delaySeconds);
       else if (cue.kind === "event") window.HistorySound.event(cue.position, { isNew: cue.isNew, isDivergence: cue.isDivergence }, delaySeconds);
-      else if (cue.kind === "decision") window.HistorySound.decision(delaySeconds);
       else if (cue.kind === "ending") window.HistorySound.ending(cue.endingKey, delaySeconds);
     });
   }
@@ -1123,7 +1539,18 @@
   }
 
   playButton.addEventListener("click", function () { if (isPlaying) pause(); else play(); });
-  document.getElementById("play-big").addEventListener("click", function () { setBeat(0); play(); });
+  // The big Play button also takes the page full screen; it must be requested inside the click.
+  function enterFullScreen() {
+    var pageElement = document.documentElement;
+    if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    var request = pageElement.requestFullscreen || pageElement.webkitRequestFullscreen;
+    if (!request) return;
+    try {
+      var pending = request.call(pageElement);
+      if (pending && pending.catch) pending.catch(function () { /* declined: the histories play in the window */ });
+    } catch (fullScreenError) { /* unsupported: the histories play in the window */ }
+  }
+  document.getElementById("play-big").addEventListener("click", function () { enterFullScreen(); setBeat(0); play(); });
   document.getElementById("previous-button").addEventListener("click", function () { jumpHistory(-1); });
   document.getElementById("next-button").addEventListener("click", function () { jumpHistory(1); });
   scrubber.addEventListener("input", function () { leaveOverview(); pause(); setBeat(totalBeats * Number(scrubber.value) / 10000); });
@@ -1140,7 +1567,7 @@
     group.style.cursor = "help";
     group.addEventListener("mouseenter", function () {
       if (isPlaying) return;
-      var kindName = node.kind === "tech" ? "Technology" : node.kind === "decision" ? "Decision" : node.kind === "ending" ? "Ending" : "Event";
+      var kindName = node.kind === "tech" ? "Technology" : node.kind === "ending" ? "Ending" : "Event";
       var isReal = !!prologueNodeById[node.id];
       var lineageText = "";
       if (node.kind === "tech") {
@@ -1159,7 +1586,12 @@
 
   function start() {
     while (stageElement.lastChild && stageElement.lastChild.nodeName !== "title") stageElement.removeChild(stageElement.lastChild);
-    ["paper", "axes", "traces", "cursor", "staticLineage", "staticEdges", "liveEdges", "staticBackings", "liveBackings", "staticNodes", "liveNodes", "marks", "yearLabels", "measure"].forEach(function (layerName) {
+    // Arrows normally pass under the words (each label has a paper backing); with ?arrows=over they are drawn on top.
+    // Stand-ins for off-screen upstreams stay above the arrows either way, since an arrow starts under its stand-in.
+    var arrowLayerNames = ["staticLineage", "staticEdges", "liveEdges"];
+    var nodeLayerNames = ["staticBackings", "liveBackings", "staticNodes", "liveNodes"];
+    var arrowsOverWords = new URLSearchParams(location.search).get("arrows") === "over";
+    ["paper", "axes", "traces", "cursor"].concat(arrowsOverWords ? nodeLayerNames.concat(arrowLayerNames) : arrowLayerNames.concat(nodeLayerNames)).concat(["proxyEdges", "proxyBackings", "proxyNodes", "marks", "yearLabels", "measure"]).forEach(function (layerName) {
       layers[layerName] = createSvgElement("g", { "class": "layer-" + layerName }, stageElement);
     });
     layers.measure.setAttribute("opacity", "0");
@@ -1167,19 +1599,18 @@
     drawPaper(layers);
     layoutStaticSheet();
     drawAxes(layers);
-    buildBand(layers);
     Object.keys(staticRecords).forEach(function (nodeId) { attachHover(staticRecords[nodeId].group, staticRecords[nodeId].node, staticRecords[nodeId].mark); });
     cursorLine = createSvgElement("line", { stroke: RED_COLOR, "stroke-width": "1.6", opacity: "0.55" }, layers.cursor);
     // Year labels sit above every node, on a paper halo, so text never hides them.
-    cursorLabel = addText(layers.yearLabels, "", { "text-anchor": "end", "font-family": FONT_FAMILY, "font-size": "20", "font-weight": "600", fill: RED_COLOR, "letter-spacing": "1.5" }, true);
-    cursorLabel.setAttribute("stroke-width", "7");
+    cursorLabel = addText(layers.yearLabels, "", { "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": MARK_FONT_SIZE, "font-weight": "600", fill: RED_COLOR, "letter-spacing": "0.3" });
+    cursorLabel.setAttribute("stroke-width", "4");
     divergenceMark = createSvgElement("g", {}, layers.marks);
     createSvgElement("path", { d: "M-7 -6 L7 -6 L0 3 Z", fill: RED_COLOR }, divergenceMark);
-    addText(divergenceMark, "HISTORY DIVERGES HERE", { x: 0, y: -12, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", "letter-spacing": "2", fill: RED_COLOR }, true);
+    addText(divergenceMark, "HISTORY DIVERGES HERE", { x: 0, y: -12, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", "letter-spacing": "2", fill: RED_COLOR });
     buildHistories();
     updatePace();
-    document.getElementById("masthead-text").textContent = "The real past to " + (FUTURE_START_YEAR - 1) + ", then " + story.iterations.length + " simulated futures, each drawn at the years it happened, on one sheet after Alfred H. Barr, Jr.'s 1936 chart.";
-    document.getElementById("footnote").textContent = "Above the red " + FUTURE_START_YEAR + " line is the real past: real technologies at the year they first appeared, with who made them, and real events. Below it, every history is a full game from the simulation's engine (" + FUTURE_START_YEAR + "–2085), with " + story.protagonist.name + " as the protagonist and a policy chosen at " + story.forkYear + ". Each history's events sit at the year they happened in that history; when it ends, its path stays as a faint trace. The strip just below the line holds technologies the game gives actors at the start. The first five histories share one past and differ only in " + story.protagonist.name + "'s choice; the rest mix new seeds and re-rolled dice. The sequence loops.";
+    document.getElementById("masthead-text").textContent = "Futures played by THE LAST DAY OF AIs. The real past to " + (FUTURE_START_YEAR - 1) + ", then " + story.iterations.length + " simulated futures, each drawn at the years it happened, on one sheet after Alfred H. Barr, Jr.'s 1936 chart.";
+    document.getElementById("footnote").textContent = "Above the red " + FUTURE_START_YEAR + " line is the real past: real technologies at the year they first appeared, with who made them, and real events. Below it, every history is a full game from the simulation's engine, one season a turn from the winter of " + FUTURE_START_YEAR + ", with every actor, the player's seat included, played by the game's own bot and no choices scripted. Each history's events sit at the season they happened in that history; when it ends, its path stays as a faint trace." + (HAS_STARTING_STRIP ? " The strip just below the line holds technologies the game gives actors at the start." : "") + " Each history starts from a new seed. The sequence loops.";
     var params = new URLSearchParams(location.search);
     var requestedPosition = params.get("at");
     if (requestedPosition !== null) { leaveOverview(); setBeat(Number(requestedPosition) * totalBeats); }

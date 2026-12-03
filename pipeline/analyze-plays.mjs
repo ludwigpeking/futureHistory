@@ -61,10 +61,11 @@ const eventRows = Object.keys(eventSummary).map(function (eventId) {
   };
 }).sort(function (first, second) { return second.gameShare - first.gameShare; });
 
-// World metrics by year (median across games)
+// World metrics by year (median across games; the first season of each year stands for the year)
 const metricsByYear = {};
 for (const game of games) {
   for (const yearly of game.yearlyGlobals) {
+    if (yearly.year !== Math.floor(yearly.year)) continue;
     const entry = metricsByYear[yearly.year] || (metricsByYear[yearly.year] = { agiProgress: [], aiRisk: [], globalTension: [] });
     entry.agiProgress.push(yearly.agiProgress); entry.aiRisk.push(yearly.aiRisk); entry.globalTension.push(yearly.globalTension);
   }
@@ -76,6 +77,8 @@ const metricRows = Object.keys(metricsByYear).map(Number).sort(function (first, 
 
 // Cumulative chance of each terminal ending per game, from its drivers (techs anywhere) and world conditions.
 // Country-level conditions (e.g. aiPolicy) are not recorded per year, so they are treated as fully met: an upper bound.
+// Each record is one season; the chance per year in the data becomes the seasonal chance.
+const SEASONS_PER_YEAR = 4;
 function terminalChanceForGame(game, terminalEvent) {
   let noFireProbability = 1;
   let peakYearlyProbability = 0;
@@ -94,7 +97,7 @@ function terminalChanceForGame(game, terminalEvent) {
     }
     const yearlyProbability = Math.min(0.5, (1 - driversNotFiring) * conditionProduct);
     peakYearlyProbability = Math.max(peakYearlyProbability, yearlyProbability);
-    noFireProbability *= 1 - yearlyProbability;
+    noFireProbability *= Math.pow(1 - yearlyProbability, 1 / SEASONS_PER_YEAR);
   }
   return { cumulative: 1 - noFireProbability, peakYearly: peakYearlyProbability };
 }

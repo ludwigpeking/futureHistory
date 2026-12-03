@@ -4,3 +4,6 @@ qa/shots/
 pipeline/output/
 node_modules/
 .DS_Store
+
+# The single-file copy is packed only for submission: node build-standalone.cjs
+Glimpses_of_This_Century.html

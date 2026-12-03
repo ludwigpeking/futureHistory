@@ -1,11 +1,11 @@
 // Builds the iterating chart: one union sheet of events, the technologies that activate them, the actors who
 // first reached those technologies and the actors where events fired, plus each simulated history as a path.
-// Usage: node build-iterations.mjs <projectDirectory> <forksDirectory> <ensembleSummaryJson> <ensembleResultsJson> <output.js|output.json>
+// Usage: node build-iterations.mjs <projectDirectory> <historiesDirectory> <ensembleSummaryJson> <ensembleResultsJson> <output.js|output.json>
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [projectDirectory, forksDirectory, ensembleSummaryPath, ensembleResultsPath, outputPath] = process.argv.slice(2);
+const [projectDirectory, historiesDirectory, ensembleSummaryPath, ensembleResultsPath, outputPath] = process.argv.slice(2);
 const techModule = await import(pathToFileURL(join(projectDirectory, 'engine', 'techData.js')).href);
 const techById = {};
 for (const tech of techModule.TECHS) techById[tech.id] = tech;
@@ -18,6 +18,8 @@ for (const country of countries) countryById[country.id] = country;
 // The real past before the simulated futures: shared by every history, drawn once.
 const prologue = JSON.parse(readFileSync(new URL('./real-prologue.json', import.meta.url), 'utf8'));
 const FUTURE_START_YEAR = prologue.futureStartYear;
+// How much earlier than published a forecast may appear when a history gets there sooner (0: it keeps its date).
+const FORECAST_EARLIEST_LEAD_YEARS = 0;
 const prologueTechById = {};
 for (const tech of prologue.techs) prologueTechById[tech.id] = tech;
 const ensembleSummary = JSON.parse(readFileSync(ensembleSummaryPath, 'utf8'));
@@ -46,6 +48,14 @@ function splitLabel(text, maximumLength) {
   }
   return words.slice(0, bestBreak).join(' ') + '\n' + words.slice(bestBreak).join(' ');
 }
+// The game plays one season a turn; a date such as 2031.25 is the spring of 2031.
+const SEASON_NAMES = ['winter', 'spring', 'summer', 'autumn'];
+function seasonYearText(fractionalYear) {
+  const wholeYear = Math.floor(fractionalYear + 1e-6);
+  const seasonIndex = Math.min(3, Math.round((fractionalYear - wholeYear) * 4));
+  return SEASON_NAMES[seasonIndex] + ' ' + wholeYear;
+}
+function capitalized(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
 function median(values) {
   const sorted = values.slice().sort(function (first, second) { return first - second; });
   return sorted[Math.floor(sorted.length / 2)];
@@ -58,27 +68,18 @@ const ENDINGS = {
   corporate_dominion: { label: 'CORPORATE DOMINION', finale: 'Co-existence, managed', text: 'Nations outsource sovereignty to one company\'s governance engine. The terms of service are the constitution.' },
   panopticon_peace: { label: 'THE PANOPTICON PEACE', finale: 'Co-existence, watched', text: 'Total surveillance makes war, crime and dissent impossible. A glass fortress the size of a planet.' },
   time: { label: 'THE CLOCK RUNS OUT', finale: 'Co-existence, unresolved', text: 'No ending fires before 2085. Humans and machines share an unfinished world.' },
-  ousted: { label: 'THE GOVERNMENT FALLS', finale: 'The protagonist is ousted', text: 'China\'s government is overthrown before history resolves.' },
+  ousted: { label: 'THE GOVERNMENT FALLS', finale: 'The player is ousted', text: 'China\'s government, the player\'s seat in these games, is overthrown before history resolves.' },
 };
 const ENDING_ORDER = ['silicon_ascendancy', 'corporate_dominion', 'time', 'panopticon_peace', 'butlerian_accord', 'great_collapse', 'ousted'];
-const POLICY_ORDER = ['status_quo', 'race', 'treaty', 'war', 'control'];
-const POLICY_LABELS = { status_quo: 'Stay the course', race: 'Race for AGI', treaty: 'Sign the treaty', war: 'Go to war', control: 'Seize total control' };
-const DECISION_TEXT = {
-  status_quo: 'keeps playing as the game\'s own bot would.',
-  race: 'accelerates AI every year, subsidises automation and researches toward recursive self-improvement.',
-  treaty: 'champions an AI safety treaty, restricts AI at home and researches alignment.',
-  war: 'declares war on Taiwan, builds its military and attacks the United States online.',
-  control: 'seizes total control, expands surveillance, restricts the internet and researches the panopticon.',
-};
 
-// ── Load every simulated history ─────────────────────────────────────────
+// ── Load every simulated history: one ordinary game per seed, every actor played by the game's own bot ──
 const runs = [];
-const files = readdirSync(forksDirectory).filter(function (fileName) { return /^(search-\d+|detail-202-[a-z_]+)\.json$/.test(fileName) && fileName !== 'search-202.json'; });
+const files = readdirSync(historiesDirectory).filter(function (fileName) { return /^history-\d+\.json$/.test(fileName); });
 for (const fileName of files) {
-  const fork = JSON.parse(readFileSync(join(forksDirectory, fileName), 'utf8'));
+  const fork = JSON.parse(readFileSync(join(historiesDirectory, fileName), 'utf8'));
   for (const branch of fork.branches) {
     runs.push({
-      seed: fork.seed, forkYear: fork.forkYear, protagonistId: fork.protagonistId, policyId: branch.policyId, rerollIndex: branch.rerollIndex,
+      seed: fork.seed,
       ending: branch.ending || branch.endReason, endYear: branch.endYear, firstTech: branch.firstTech,
       events: fork.shared.events.concat(branch.events),
       regimeChanges: (fork.shared.regimeChanges || []).concat(branch.regimeChanges || []),
@@ -104,7 +105,6 @@ function scoreEvent(run, eventRecord, isRecurrence) {
   let score = 3 * (1 - (ensembleShare[eventRecord.eventId] || 0));
   if (eventRecord.scope === 'world') score += 2.5;
   if (gameEvent.category === 'tribulation' || gameEvent.category === 'politics') score += 1;
-  if (eventRecord.targetId === run.protagonistId) score += 1.5;
   if (isRecurrence) score -= 1.2;
   return score;
 }
@@ -118,7 +118,9 @@ function selectEventsFor(run) {
     const previous = lastShown[eventRecord.eventId];
     const isRecurrence = !!previous;
     if (previous && (eventRecord.year - previous.year < 10 || previous.targetId === eventRecord.targetId)) continue;
-    (candidatesByYear[eventRecord.year] = candidatesByYear[eventRecord.year] || []).push({ record: eventRecord, recurrence: isRecurrence, score: scoreEvent(run, eventRecord, isRecurrence) });
+    // Candidates are grouped by calendar year: the game plays four seasons a year.
+    const wholeYear = Math.floor(eventRecord.year + 1e-6);
+    (candidatesByYear[wholeYear] = candidatesByYear[wholeYear] || []).push({ record: eventRecord, recurrence: isRecurrence, score: scoreEvent(run, eventRecord, isRecurrence) });
     // A candidate counts as shown for recurrence spacing only if it is picked; approximate by its first appearance.
     if (!previous) lastShown[eventRecord.eventId] = eventRecord;
   }
@@ -147,7 +149,6 @@ function regimeScore(run, change) {
   let score = 0;
   const country = countryById[change.countryId];
   if (country && country.type === 'major') score += 3;
-  if (change.countryId === run.protagonistId) score += 3;
   if (/corporate takeover/.test(change.cause)) score += 2.5;
   if (/self-coup/.test(change.cause)) score += 2.5;
   if (/coup sponsored|imposed by the victor/.test(change.cause)) score += 1.5;
@@ -210,7 +211,7 @@ const iterations = runs.map(function (run) {
     const reach = run.firstTech[techId] || { year: 2024, holder: null };
     const nodeId = techNodeId(techId);
     if (prologueTechById[nodeId]) return { nodeId: nodeId, year: prologueTechById[nodeId].year, prologue: true, when: String(prologueTechById[nodeId].year), actor: prologueTechById[nodeId].actor };
-    return { nodeId: nodeId, year: reach.year < FUTURE_START_YEAR ? null : reach.year, when: reach.year < FUTURE_START_YEAR ? 'held at the start' : 'reached ' + reach.year, actor: reach.holder ? actorName(reach.holder).toUpperCase() : '' };
+    return { nodeId: nodeId, year: reach.year < FUTURE_START_YEAR ? null : reach.year, when: reach.year < FUTURE_START_YEAR ? 'held at the start' : 'reached ' + seasonYearText(reach.year), actor: reach.holder ? actorName(reach.holder).toUpperCase() : '' };
   }
   function lineageEdgesOf(techId) {
     return (techById[techId].pre || []).map(function (parentId) { ensureTech(parentId); return edgeOf(techNodeId(parentId), techNodeId(techId), 'lineage'); });
@@ -256,15 +257,12 @@ const iterations = runs.map(function (run) {
     const driver = eventRecord.drivers[0];
     const stepEdges = causeEdge(driver.tech, instanceId);
     let placeName = 'the world';
-    if (eventRecord.targetId !== 'world') {
-      placeName = actorName(eventRecord.targetId);
-      if (eventRecord.targetId === run.protagonistId && eventRecord.year >= run.forkYear) stepEdges.push(edgeOf('decision_' + run.policyId, instanceId, 'decision'));
-    }
+    if (eventRecord.targetId !== 'world') placeName = actorName(eventRecord.targetId);
     eventNode.places = eventNode.places || {};
     eventNode.places[placeName] = (eventNode.places[placeName] || 0) + 1;
     steps.push({
       kind: 'event', nodeId: instanceId, year: eventRecord.year, place: placeName, edges: stepEdges,
-      marks: [techMark(driver.tech), { nodeId: instanceId, year: eventRecord.year, when: String(eventRecord.year), actor: placeName.toUpperCase() }],
+      marks: [techMark(driver.tech), { nodeId: instanceId, year: eventRecord.year, when: capitalized(seasonYearText(eventRecord.year)), actor: placeName.toUpperCase() }],
       activation: (picked.instance > 1 ? 'It happens again, now in ' + placeName + '. ' : '') + 'Activated by ' + techPhrase(driver.tech) + ' (' + (100 * driver.probability).toFixed(1) + '% a year).',
     });
   }
@@ -278,10 +276,10 @@ const iterations = runs.map(function (run) {
     const node = nodeOf(politicsBaseId, function () { return { kind: 'event', category: 'politics', label: description.label, note: actorName(change.countryId) + ' passes from ' + REGIME_NAMES[change.from] + ' to ' + REGIME_NAMES[change.to] + '.' }; });
     node.years.push(change.year);
     node.uses++;
-    const stepEdges = change.countryId === run.protagonistId && change.year >= run.forkYear ? [edgeOf('decision_' + run.policyId, nodeId, 'decision')] : [];
+    const stepEdges = [];
     steps.push({
       kind: 'event', nodeId: nodeId, year: change.year, place: actorName(change.countryId), edges: stepEdges,
-      marks: [{ nodeId: nodeId, year: change.year, when: String(change.year), actor: ('now ' + REGIME_NAMES[change.to]).toUpperCase() }],
+      marks: [{ nodeId: nodeId, year: change.year, when: capitalized(seasonYearText(change.year)), actor: ('now ' + REGIME_NAMES[change.to]).toUpperCase() }],
       activation: 'A regime change in the game\'s politics: ' + REGIME_NAMES[change.from] + ' to ' + REGIME_NAMES[change.to] + (description.agent ? ', ' + description.agent : '') + ' (' + change.cause.replace(/[^\p{L}\p{N}\s.,:&/()'-]/gu, '').trim() + ').',
     });
   }
@@ -294,18 +292,27 @@ const iterations = runs.map(function (run) {
     node.uses++;
     steps.push({
       kind: 'event', nodeId: milestone.id, year: crossing.year, place: 'the world', edges: [],
-      marks: [{ nodeId: milestone.id, year: crossing.year, when: String(crossing.year), actor: 'THE WORLD' }],
+      marks: [{ nodeId: milestone.id, year: crossing.year, when: capitalized(seasonYearText(crossing.year)), actor: 'THE WORLD' }],
       activation: 'A milestone of the game\'s world measures: AGI progress ' + Math.round(crossing.agiProgress) + ', AI risk ' + Math.round(crossing.aiRisk) + ', global tension ' + Math.round(crossing.globalTension) + ' (of 100).',
     });
   }
-  // Published forecasts, where this history is compatible with them.
+  // Published forecasts, where this history is compatible with them. A forecast about something this history
+  // has to reach (a technology not yet real, or a world measure not yet met) appears when the history gets there,
+  // earlier (by at most FORECAST_EARLIEST_LEAD_YEARS) or later than forecast; one whose conditions are already met
+  // in 2027 is a claim about a date and keeps it.
   for (const forecast of forecasts) {
+    const requiredMeasures = Object.keys(forecast.requires || {});
+    const techInRealPast = !forecast.techId || Boolean(prologueTechById[techNodeId(forecast.techId)]);
+    const firstSample = run.globals.find(function (sample) { return sample.year >= FUTURE_START_YEAR; });
+    const measuresMetAtStart = requiredMeasures.every(function (measure) { return firstSample && firstSample[measure] >= forecast.requires[measure]; });
+    const latestYear = Math.min(forecast.year + forecast.windowYears + 0.99, run.endYear);
     let fireYear = null;
-    for (let year = forecast.year; year <= Math.min(forecast.year + forecast.windowYears, run.endYear); year++) {
-      const techReady = !forecast.techId || prologueTechById[techNodeId(forecast.techId)] || (run.firstTech[forecast.techId] && run.firstTech[forecast.techId].year <= year);
-      const sample = byYear[year];
-      const measuresReady = Object.keys(forecast.requires || {}).every(function (measure) { return sample && sample[measure] >= forecast.requires[measure]; });
-      if (techReady && measuresReady) { fireYear = year; break; }
+    for (const sample of run.globals) {
+      const earliestYear = techInRealPast && measuresMetAtStart ? forecast.year : Math.max(FUTURE_START_YEAR, forecast.year - FORECAST_EARLIEST_LEAD_YEARS);
+      if (sample.year < earliestYear || sample.year > latestYear) continue;
+      const techReady = techInRealPast || (run.firstTech[forecast.techId] && run.firstTech[forecast.techId].year <= sample.year + 1e-6);
+      const measuresReady = requiredMeasures.every(function (measure) { return sample[measure] >= forecast.requires[measure]; });
+      if (techReady && measuresReady) { fireYear = techInRealPast && measuresMetAtStart ? forecast.year : sample.year; break; }
     }
     if (fireYear === null) continue;
     const node = nodeOf(forecast.id, function () { return { kind: 'event', category: 'forecast', label: forecast.label, note: forecast.note, source: forecast.source, forecastYear: forecast.year }; });
@@ -313,17 +320,13 @@ const iterations = runs.map(function (run) {
     node.uses++;
     steps.push({
       kind: 'event', nodeId: forecast.id, year: fireYear, place: 'the world', edges: causeEdge(forecast.techId, forecast.id),
-      marks: (forecast.techId ? [techMark(forecast.techId)] : []).concat([{ nodeId: forecast.id, year: fireYear, when: fireYear === forecast.year ? 'forecast for ' + forecast.year : 'forecast ' + forecast.year + ', here ' + fireYear, actor: forecast.source }]),
-      activation: 'Forecast by ' + titleCaseWords(forecast.source) + ' for ' + forecast.year + (fireYear === forecast.year ? '; this history keeps the date.' : '; this history gets there in ' + fireYear + '.') + (forecast.techId ? ' Needs ' + techPhrase(forecast.techId) + '.' : ''),
+      marks: (forecast.techId ? [techMark(forecast.techId)] : []).concat([{ nodeId: forecast.id, year: fireYear, when: fireYear === forecast.year ? 'forecast for ' + forecast.year : 'forecast ' + forecast.year + ', here ' + seasonYearText(fireYear), actor: forecast.source }]),
+      activation: 'Forecast by ' + titleCaseWords(forecast.source) + ' for ' + forecast.year + (fireYear === forecast.year ? '; this history keeps the date.' : '; this history gets there ' + (fireYear < forecast.year ? 'earlier' : 'later') + ', in ' + seasonYearText(fireYear) + '.') + (forecast.techId ? ' Needs ' + techPhrase(forecast.techId) + '.' : ''),
     });
   }
   // Order: by year; within a year technologies first (they make the events possible), then events.
   const kindRank = { tech: 0, event: 1 };
   steps.sort(function (first, second) { return first.year - second.year || kindRank[first.kind] - kindRank[second.kind]; });
-  const decisionId = 'decision_' + run.policyId;
-  nodeOf(decisionId, function () { return { kind: 'decision', label: 'CHINA: ' + POLICY_LABELS[run.policyId].toUpperCase(), note: 'China ' + DECISION_TEXT[run.policyId] }; }).uses++;
-  const decisionIndex = steps.findIndex(function (step) { return step.year >= run.forkYear; });
-  steps.splice(decisionIndex < 0 ? steps.length : decisionIndex, 0, { kind: 'decision', nodeId: decisionId, year: run.forkYear, edges: [] });
   const endingId = 'ending_' + run.ending;
   nodeOf(endingId, function () { return { kind: 'ending', label: splitLabel(ENDINGS[run.ending].label, 14), note: ENDINGS[run.ending].text, finale: ENDINGS[run.ending].finale }; }).uses++;
   const terminalRecord = run.events.find(function (eventRecord) { return eventRecord.eventId === run.ending; });
@@ -331,7 +334,7 @@ const iterations = runs.map(function (run) {
   const endingEdges = terminalRecord && terminalRecord.drivers.length ? causeEdge(terminalRecord.drivers[0].tech, endingStepId) : [];
   steps.push({ kind: 'ending', nodeId: endingStepId, year: run.endYear, edges: endingEdges, marks: terminalRecord && terminalRecord.drivers.length ? [techMark(terminalRecord.drivers[0].tech)] : [] });
   return {
-    seed: run.seed, policyId: run.policyId, policyLabel: POLICY_LABELS[run.policyId], rerollIndex: run.rerollIndex, ending: run.ending, endYear: run.endYear,
+    seed: run.seed, ending: run.ending, endYear: run.endYear,
     startingTechs: startingTechs, steps: steps,
   };
 });
@@ -340,9 +343,8 @@ const lineageEdgeIds = Object.keys(edges).filter(function (edgeId) { return edge
 
 // Real-past technologies that are game technologies belong to the union graph too (for the embedding and the tech tree).
 for (const tech of prologue.techs) if (tech.gameTechId) nodeOf(tech.id, function () { return { kind: 'tech', label: techLabel(tech.gameTechId), note: techById[tech.gameTechId].desc, reachYears: [2024], holders: {}, years: [FUTURE_START_YEAR - 1] }; });
-// Every ending and decision exists on the sheet from the start.
+// Every ending exists on the sheet from the start.
 for (const endingKey of ENDING_ORDER) nodeOf('ending_' + endingKey, function () { return { kind: 'ending', label: splitLabel(ENDINGS[endingKey].label, 14), note: ENDINGS[endingKey].text, finale: ENDINGS[endingKey].finale }; });
-for (const policyId of POLICY_ORDER) nodeOf('decision_' + policyId, function () { return { kind: 'decision', label: 'CHINA: ' + POLICY_LABELS[policyId].toUpperCase(), note: 'China ' + DECISION_TEXT[policyId] }; });
 
 const nodeList = Object.values(nodes).map(function (node) {
   const output = { id: node.id, kind: node.kind, category: node.category, source: node.source, forecastYear: node.forecastYear, label: node.label, note: node.note, uses: node.uses };
@@ -366,22 +368,19 @@ const nodeList = Object.values(nodes).map(function (node) {
     output.detail = holderPairs.length ? 'First reached by ' + holderPairs.slice(0, 3).map(function (pair) { return actorName(pair[0]) + ' in ' + pair[1] + ' histories'; }).join(', ') + '.' : '';
   }
   if (node.kind === 'actor') output.year = median(node.years);
-  if (node.kind === 'decision') { output.policyId = node.id.replace('decision_', ''); output.order = POLICY_ORDER.indexOf(output.policyId); }
   if (node.kind === 'ending') { output.endingKey = node.id.replace('ending_', ''); output.order = ENDING_ORDER.indexOf(output.endingKey); output.finale = node.finale; }
   return output;
 });
 
-// Iteration order: first the five decisions on one shared past, then everything else interleaved.
-function sortKey(iteration) { return POLICY_ORDER.indexOf(iteration.policyId); }
-const firstFive = iterations.filter(function (iteration) { return iteration.seed === 202 && iteration.rerollIndex === 0; }).sort(function (first, second) { return sortKey(first) - sortKey(second); });
-const rest = iterations.filter(function (iteration) { return firstFive.indexOf(iteration) < 0; });
+// Iteration order: the histories shuffled with a fixed seed, so the sequence is the same on every build.
+const rest = iterations.slice().sort(function (first, second) { return first.seed - second.seed; });
 let shuffleState = 7;
 for (let index = rest.length - 1; index > 0; index--) {
   shuffleState = (shuffleState * 1103515245 + 12345) & 0x7fffffff;
   const swapIndex = shuffleState % (index + 1);
   const held = rest[index]; rest[index] = rest[swapIndex]; rest[swapIndex] = held;
 }
-const ordered = firstFive.concat(rest);
+const ordered = rest;
 
 // ── Spatial embedding of the horizontal axis (time stays vertical) ─────────
 // 1. Each history contributes a set of nodes and the ending it reached.
@@ -391,7 +390,7 @@ const historyNodeSets = ordered.map(function (iteration) {
     nodeSet.add(baseId(step.nodeId));
     for (const edgeId of step.edges || []) nodeSet.add(edges[edgeId].from);
   }
-  return { nodes: nodeSet, ending: iteration.ending, decision: 'decision_' + iteration.policyId };
+  return { nodes: nodeSet, ending: iteration.ending };
 });
 const edgeUseCounts = {};
 for (const iteration of ordered) for (const step of iteration.steps) for (const edgeId of step.edges || []) edgeUseCounts[edgeId] = (edgeUseCounts[edgeId] || 0) + 1;
@@ -487,7 +486,7 @@ for (let iteration = 0; iteration < 12; iteration++) {
   position = next;
 }
 // 7. Spread events evenly by rank (order is the embedding; spacing is for legibility);
-//    technologies sit over the events they activate; decisions over the futures they lead to.
+//    technologies sit over the events they activate.
 const rankedEvents = eventIds.slice().sort(function (first, second) { return position[first] - position[second]; });
 const embedded = {};
 rankedEvents.forEach(function (eventId, rankIndex) { embedded[eventId] = 0.04 + 0.92 * rankIndex / Math.max(1, rankedEvents.length - 1); });
@@ -500,16 +499,12 @@ for (const node of nodeList) {
   }
   if (node.kind === 'ending') embedded[node.id] = endingPosition[node.endingKey];
 }
-const decisionIds = nodeList.filter(function (node) { return node.kind === 'decision'; }).map(function (node) { return node.id; })
-  .sort(function (first, second) { return position[first] - position[second]; });
-decisionIds.forEach(function (decisionId, rankIndex) { embedded[decisionId] = 0.18 + 0.64 * rankIndex / Math.max(1, decisionIds.length - 1); });
 for (const node of nodeList) {
   node.embedX = +embedded[node.id].toFixed(4);
   if (node.kind === 'ending') node.order = endingSequence.indexOf(node.endingKey);
 }
 for (const edgeId of Object.keys(edges)) edges[edgeId].uses = edgeUseCounts[edgeId] || 0;
 console.log('ending order', endingSequence.join(' | '));
-console.log('decision order', decisionIds.join(' | '));
 
 const ensembleEndings = {};
 for (const result of ensembleResults) { const key = result.ending || result.endReason; ensembleEndings[key] = (ensembleEndings[key] || 0) + 1; }
@@ -524,7 +519,7 @@ const prologuePayload = {
 };
 const storyPayload = JSON.stringify({
   prologue: prologuePayload,
-  forkYear: 2040, protagonist: { id: 'CHN', name: 'China' }, nodes: nodeList, edges: Object.values(edges), iterations: ordered,
+  playerSeat: { id: 'CHN', name: 'China' }, nodes: nodeList, edges: Object.values(edges), iterations: ordered,
   endings: ENDINGS, ensemble: { gameCount: ensembleResults.length, endings: ensembleEndings },
 });
 // A .js output is loaded by index.html as window.storyData; a .json output is the raw story.

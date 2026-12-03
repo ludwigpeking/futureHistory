@@ -11,5 +11,5 @@ markup = markup.replace(/<script src="\.\/([^"]+)"><\/script>/g, function (match
   const source = filesystem.readFileSync(path.join(__dirname, filename), 'utf8');
   return '<script>\n' + source.replace(/<\/script/gi, '<\\/script') + '\n</script>';
 });
-filesystem.writeFileSync(path.join(__dirname, 'Last_Day_of_AI_Pathways.html'), markup);
-console.log('Updated Last_Day_of_AI_Pathways.html from the application sources.');
+filesystem.writeFileSync(path.join(__dirname, 'Glimpses_of_This_Century.html'), markup);
+console.log('Updated Glimpses_of_This_Century.html from the application sources.');

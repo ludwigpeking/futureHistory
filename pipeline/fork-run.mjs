@@ -18,7 +18,7 @@ const gameData = loaderModule.loadGameData();
 const eventById = {};
 for (const gameEvent of gameData.events) eventById[gameEvent.id] = gameEvent;
 
-// Decision policies: actions tried every turn (in order, while affordable) and research priorities.
+// Decision policies: actions tried once a year, in the protagonist's own season (in order, while affordable), and research priorities.
 const POLICIES = {
   status_quo: { label: 'Stay the course', actions: null, research: null },
   race: {
@@ -68,7 +68,8 @@ function playScriptedTurn(world, policy) {
 
 function createRecorder(world) {
   const firstTech = {};
-  for (const actor of allActors(world)) for (const techId of actor.techs) if (!firstTech[techId]) firstTech[techId] = { year: 2024, holder: actor.id };
+  // Technologies held when the game starts are dated to the year before it.
+  for (const actor of allActors(world)) for (const techId of actor.techs) if (!firstTech[techId]) firstTech[techId] = { year: engine.START_YEAR - 1, holder: actor.id };
   return { firstTech: firstTech, events: [], decisions: [], regimeChanges: [], globals: [], seenEventCount: world.stats.eventsFired.length, seenRegimeCount: world.stats.regimeChanges.length };
 }
 
@@ -96,16 +97,19 @@ function recordTurn(world, recorder, yearOfTurn, performed) {
   recorder.globals.push({ year: yearOfTurn, agiProgress: +world.globals.agiProgress.toFixed(1), aiRisk: +world.globals.aiRisk.toFixed(1), globalTension: +world.globals.globalTension.toFixed(1) });
 }
 
+// One turn is one season; every record carries the calendar date as a fractional year (2031.5 = summer 2031).
+// The protagonist, played by the bot, acts once a year in its own season like every other computer-played actor.
 function runTurns(world, recorder, policy, stopYear) {
   while (world.status === 'running' && world.year < stopYear) {
-    const yearOfTurn = world.year;
-    const performed = policy && policy.actions ? playScriptedTurn(world, policy) : engine.playTurnForActor(world, protagonistId, 'smart');
+    const yearOfTurn = engine.calendarDate(world);
+    let performed = [];
+    if (engine.actsThisSeason(world, protagonistId)) performed = policy && policy.actions ? playScriptedTurn(world, policy) : engine.playTurnForActor(world, protagonistId, 'smart');
     engine.endTurn(world, gameData);
     recordTurn(world, recorder, yearOfTurn, performed.map(function (entry) { return { actionId: entry.actionId, targetId: entry.targetId || null }; }));
   }
 }
 
-const world = engine.createGame(gameData, { playerId: protagonistId, seed: seed, autoResearch: true, maxTurns: 60 });
+const world = engine.createGame(gameData, { playerId: protagonistId, seed: seed, autoResearch: true });
 const sharedRecorder = createRecorder(world);
 runTurns(world, sharedRecorder, null, forkYear);
 const snapshot = JSON.stringify(world);
@@ -121,7 +125,7 @@ for (const policyId of policyIds) {
     runTurns(branchWorld, recorder, POLICIES[policyId], 9999);
     branches.push({
       policyId: policyId, policyLabel: POLICIES[policyId].label, rerollIndex: rerollIndex,
-      ending: branchWorld.ending, endReason: branchWorld.endReason, endYear: branchWorld.year - 1,
+      ending: branchWorld.ending, endReason: branchWorld.endReason, endYear: recorder.globals.length ? recorder.globals[recorder.globals.length - 1].year : engine.calendarDate(branchWorld),
       firstTech: recorder.firstTech, events: recorder.events, decisions: recorder.decisions, regimeChanges: recorder.regimeChanges, globals: recorder.globals,
     });
   }
