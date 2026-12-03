@@ -1,10 +1,12 @@
 // Plays the simulated futures as ordinary games: every actor, the player's seat included, is run by the
-// game's own smart bot, with no scripted choices. Each seed is one complete history.
+// game's own smart bot, with no scripted choices. Each seed is one complete history. The player's seat rotates
+// through every role the game lets a player take (game-roles.mjs), one role per seed in the picker's order.
 // Usage: node run-histories.mjs <projectDirectory> <outputDirectory> [historyCount] [firstSeed]
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { playableRoles } from './game-roles.mjs';
 
 const [projectDirectory, outputDirectory, historyCountText, firstSeedText] = process.argv.slice(2);
 const historyCount = Number(historyCountText || 115);
@@ -13,11 +15,13 @@ const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 // fork-run.mjs with the bot's own policy and a fork year past the end plays one uninterrupted game.
 const NO_FORK_YEAR = '9999';
 mkdirSync(outputDirectory, { recursive: true });
+const roles = await playableRoles(projectDirectory);
+function seatOfSeed(seed) { return roles[(seed - firstSeed) % roles.length].id; }
 
 function runHistoryProcess(seed) {
   return new Promise(function (resolve, reject) {
     const outputPath = join(outputDirectory, 'history-' + seed + '.json');
-    const child = spawn(process.execPath, [join(scriptDirectory, 'fork-run.mjs'), projectDirectory, String(seed), NO_FORK_YEAR, 'status_quo', '0', outputPath], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, [join(scriptDirectory, 'fork-run.mjs'), projectDirectory, String(seed), NO_FORK_YEAR, 'status_quo', '0', outputPath, seatOfSeed(seed)], { stdio: ['ignore', 'pipe', 'inherit'] });
     let summary = '';
     child.stdout.on('data', function (chunk) { summary += chunk; });
     child.on('exit', function (exitCode) {

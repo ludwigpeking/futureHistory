@@ -40,6 +40,7 @@
     }
     story.iterations = shuffled;
   })();
+  var GLIMPSES_HISTORY_COUNT = story.iterations.length;
   var stageElement = document.getElementById("stage");
   var nodeById = {};
   story.nodes.forEach(function (node) { nodeById[node.id] = node; });
@@ -540,7 +541,7 @@
     return routed;
   }
 
-  // ── The static sheet: the real past, China's five choices, the endings ───
+  // ── The static sheet: the real past and the endings ──────────────────────
   var layers = {};
   var staticRecords = {};
   var staticEdgeRecords = [];
@@ -604,7 +605,8 @@
   var staticPlacedBoxes = [];
 
   // ── One history laid out at its own years ────────────────────────────────
-  function layoutHistory(iteration) {
+  // pinnedRecords (Interventions mode): nodes already on screen keep their places when the history grows.
+  function layoutHistory(iteration, pinnedRecords) {
     var markByNode = {};
     var allSteps = iteration.steps;
     allSteps.forEach(function (step) { (step.marks || []).forEach(function (mark) { if (!markByNode[mark.nodeId]) markByNode[mark.nodeId] = mark; }); });
@@ -636,8 +638,19 @@
     function recordOf(nodeId) { return staticRecords[nodeId] || liveRecords[nodeId]; }
 
     var placedBoxes = staticPlacedBoxes.slice();
+    var isPinned = {};
+    if (pinnedRecords) Object.keys(liveRecords).forEach(function (nodeId) {
+      var earlierRecord = pinnedRecords[nodeId];
+      if (!earlierRecord) return;
+      liveRecords[nodeId].x = earlierRecord.x;
+      liveRecords[nodeId].y = earlierRecord.y;
+      boxesOf(liveRecords[nodeId]);
+      placedBoxes.push(liveRecords[nodeId].box);
+      isPinned[nodeId] = true;
+    });
     // Events exactly at their year (they move sideways, never up or down, to make room).
     Object.keys(eventYears).sort(function (first, second) { return eventYears[first] - eventYears[second]; }).forEach(function (eventId) {
+      if (isPinned[eventId]) return;
       placeNode(liveRecords[eventId], placedBoxes, embeddedX(unionNode(eventId)), yearToPixels(eventYears[eventId]), liveRecords[eventId].node.kind === "ending" ? undefined : lowestYInYearOf(eventYears[eventId]), liveRecords[eventId].node.kind === "ending" ? undefined : highestYInYearOf(eventYears[eventId]));
     });
     // Technologies: at the season they were reached, never lifted into an earlier year. Only technologies held at the
@@ -672,6 +685,7 @@
     }
     liveTechIds.forEach(function (techId) { preferredY[techId] = Math.max(preferredY[techId], PROLOGUE_BOTTOM_PIXELS + 30); });
     liveTechIds.sort(function (first, second) { return preferredY[first] - preferredY[second]; }).forEach(function (techId) {
+      if (isPinned[techId]) return;
       var targetXs = historyEdges.filter(function (edge) { return edge.from === techId && edge.kind === "activates" && liveRecords[edge.to]; }).map(function (edge) { return liveRecords[edge.to].x; });
       var preferredX = targetXs.length ? targetXs.reduce(function (sum, value) { return sum + value; }, 0) / targetXs.length : embeddedX(unionNode(techId));
       placeNode(liveRecords[techId], placedBoxes, preferredX, preferredY[techId], heldAtStart(techId) ? undefined : lowestYInYearOf(liveRecords[techId].mark.year), heldAtStart(techId) ? undefined : highestYInYearOf(liveRecords[techId].mark.year));
@@ -772,6 +786,126 @@
     return span;
   }
 
+  // ── Player seats ──────────────────────────────────────────────────────────
+  // Each Glimpses history has its own player seat (the histories rotate through every role the game lets a player
+  // take); in the Interventions mode the seat is the viewer's role. An ending's texts name that seat.
+  function seatNameOf(iteration) { return iteration.playerSeat ? iteration.playerSeat.name : "the player"; }
+  function endingTextsFor(iteration) {
+    if (interventionMode) return interventionEnding(iteration.ending);
+    var ending = story.endings[iteration.ending];
+    if (iteration.ending !== "ousted" || !iteration.playerSeat) return ending;
+    return { label: ending.label, finale: ending.finale, text: "The government of " + iteration.playerSeat.name + ", the player's seat in this history, is overthrown before history resolves." };
+  }
+
+  // ── Pace across the histories ─────────────────────────────────────────────
+  // History 1 plays every step. History 2 plays only its turning points, faster. From history 3 each future is one
+  // broad sweep down the sheet (its words faint, its arrows drawing in as the camera passes) that rushes into its
+  // ending; each sweep is shorter than the last, down to a floor.
+  var TURNING_POINT_STEP_BEATS = 0.9;
+  var TURNING_POINT_ENDING_BEATS = 1.8;
+  var BROAD_FIRST_SWEEP_BEATS = 5;
+  var BROAD_SHORTEST_SWEEP_BEATS = 0.9;
+  var BROAD_FIRST_ENDING_BEATS = 1.6;
+  var BROAD_SHORTEST_ENDING_BEATS = 0.8;
+  var BROAD_SHRINK_FACTOR = 0.85;
+  // Within a sweep: the camera leaves the last ending in the first tenth, then the drawing front runs down the sheet,
+  // slowly through the crowded early years and faster toward the end.
+  var BROAD_DEPARTURE_SHARE = 0.1;
+  var BROAD_FRONT_SHARE = 0.85;
+  var BROAD_LABEL_OPACITY = 0.6;
+  var BROAD_MINIMUM_CUE_SPACING_BEATS = 0.2;
+
+  function buildBroadHistory(history, previous) {
+    var iteration = history.iteration;
+    var broadIndex = history.index - 2;
+    var sweepBeats = Math.max(BROAD_SHORTEST_SWEEP_BEATS, BROAD_FIRST_SWEEP_BEATS * Math.pow(BROAD_SHRINK_FACTOR, broadIndex));
+    var endingBeats = Math.max(BROAD_SHORTEST_ENDING_BEATS, BROAD_FIRST_ENDING_BEATS * Math.pow(BROAD_SHRINK_FACTOR, broadIndex));
+    var endingStep = iteration.steps.filter(function (step) { return step.kind === "ending"; })[0];
+    var eventCount = 0;
+    var techCount = 0;
+    iteration.steps.forEach(function (step) {
+      if (step.kind === "event") { eventCount++; history.eventIds.push(baseId(step.nodeId)); }
+      if (step.kind === "tech") techCount++;
+    });
+    history.steps = [{
+      kind: "sweep", start: 0, length: sweepBeats, camera: null, cameraEnd: null, relatedIds: [],
+      caption: {
+        kicker: "History " + (history.index + 1) + " of " + story.iterations.length + " · player: " + seatNameOf(iteration),
+        headline: "History " + (history.index + 1) + ", in one sweep",
+        body: "Its " + techCount + " technologies and " + eventCount + " events from " + FUTURE_START_YEAR + " to " + wholeYearOf(iteration.endYear) + ", drawn in as the camera runs down the sheet to its ending.",
+        meta: "Each later history passes faster; its path stays behind as a faint trace.",
+      },
+    }];
+    var endingNode = (staticRecords[endingStep.nodeId] || { node: unionNode(endingStep.nodeId) }).node;
+    var endingSources = (endingStep.edges || []).map(function (edgeId) { return edgeId.split(">")[0]; });
+    history.steps.push({
+      kind: "ending", nodeId: endingStep.nodeId, year: endingStep.year, start: sweepBeats, length: endingBeats, relatedIds: endingSources, camera: null,
+      caption: {
+        kicker: seasonYearText(endingStep.year) + " · The end of history " + (history.index + 1),
+        headline: titleCase(endingTextsFor(iteration).label),
+        body: endingTextsFor(iteration).text,
+        meta: (previous ? "Ending: " + titleCase(story.endings[previous.iteration.ending].label) + " → " + titleCase(story.endings[iteration.ending].label) + ". " : "") + "Your finale: " + endingNode.finale + ".",
+      },
+    });
+    history.appear[endingStep.nodeId] = sweepBeats + 0.5;
+    (endingStep.edges || []).forEach(function (edgeId) { history.edgeAppear[edgeId] = sweepBeats + 0.3; });
+    history.cues.push({ beat: history.start + sweepBeats + 0.5, kind: "ending", endingKey: endingNode.endingKey });
+    history.length = sweepBeats + endingBeats;
+  }
+
+  // Where the camera is during a sweep, from the share of the step that has passed.
+  function sweepFrontY(sweepStep, sweepShare) {
+    var frontShare = Math.min(1, Math.max(0, (sweepShare - BROAD_DEPARTURE_SHARE) / BROAD_FRONT_SHARE));
+    return sweepStep.frontTopY + (sweepStep.frontBottomY - sweepStep.frontTopY) * frontShare * frontShare;
+  }
+  function sweepCameraAt(sweepStep, fromCamera, sweepShare) {
+    var frontY = sweepFrontY(sweepStep, sweepShare);
+    var centreY = Math.min(sweepStep.cameraEnd.y + sweepStep.cameraEnd.height / 2, Math.max(sweepStep.camera.y + sweepStep.camera.height / 2, frontY - 0.2 * sweepStep.camera.height));
+    var sweeping = { x: sweepStep.camera.x, width: sweepStep.camera.width, height: sweepStep.camera.height, y: centreY - sweepStep.camera.height / 2 };
+    var departure = easeInOut(Math.min(1, sweepShare / BROAD_DEPARTURE_SHARE));
+    var camera = {};
+    ["x", "y", "width", "height"].forEach(function (keyName) { camera[keyName] = fromCamera[keyName] + (sweeping[keyName] - fromCamera[keyName]) * departure; });
+    return camera;
+  }
+  // Once a broad history is laid out: its sweep cameras, and when each of its nodes and arrows appears (as the front passes).
+  function timeBroadHistory(history, recordOf) {
+    var sweepStep = history.steps[0];
+    var endingStep = history.steps[1];
+    var endingRecord = recordOf(endingStep.nodeId);
+    var topCamera = cameraOn(WORLD_WIDTH / 2, FUTURE_TOP_PIXELS, [], WHOLE_WIDTH_VIEW_PIXELS);
+    topCamera.y = FUTURE_TOP_PIXELS - 80;
+    var endCamera = { x: topCamera.x, width: topCamera.width, height: topCamera.height, y: Math.max(topCamera.y, endingRecord.y - 0.7 * topCamera.height) };
+    sweepStep.camera = topCamera;
+    sweepStep.cameraEnd = endCamera;
+    sweepStep.frontTopY = FUTURE_TOP_PIXELS;
+    sweepStep.frontBottomY = Math.max(FUTURE_TOP_PIXELS + 1, endingRecord.y);
+    function appearBeatAt(pixelY) {
+      var depthShare = Math.min(1, Math.max(0, (pixelY - sweepStep.frontTopY) / (sweepStep.frontBottomY - sweepStep.frontTopY)));
+      return sweepStep.length * (BROAD_DEPARTURE_SHARE + BROAD_FRONT_SHARE * Math.sqrt(depthShare));
+    }
+    var previousEventIds = history.index > 0 ? histories[history.index - 1].eventIds : [];
+    var lastCueBeat = -Infinity;
+    var records = history.layout.records;
+    Object.keys(records)
+      .filter(function (nodeId) { return records[nodeId].node.kind !== "ending" && !staticRecords[nodeId]; })
+      .sort(function (firstId, secondId) { return records[firstId].y - records[secondId].y; })
+      .forEach(function (nodeId) {
+        var record = records[nodeId];
+        history.appear[nodeId] = appearBeatAt(record.y);
+        var appearBeat = history.start + history.appear[nodeId];
+        if (appearBeat - lastCueBeat < BROAD_MINIMUM_CUE_SPACING_BEATS) return;
+        lastCueBeat = appearBeat;
+        if (record.node.kind === "event") history.cues.push({ beat: appearBeat, kind: "event", nodeId: nodeId, isNew: previousEventIds.indexOf(baseId(nodeId)) < 0, isDivergence: false });
+        else history.cues.push({ beat: appearBeat, kind: "tech", nodeId: nodeId });
+      });
+    history.layout.edges.forEach(function (routedEdge) {
+      if (history.edgeAppear[routedEdge.id] !== undefined) return;
+      var targetAppear = history.appear[routedEdge.to];
+      if (targetAppear !== undefined) history.edgeAppear[routedEdge.id] = Math.max(0, targetAppear - 0.05);
+    });
+    history.cues.sort(function (first, second) { return first.beat - second.beat; });
+  }
+
   function buildHistories() {
     stageAspect = stageElement.clientHeight / Math.max(1, stageElement.clientWidth);
     prologueSpan = buildPrologueSpan();
@@ -788,16 +922,55 @@
         kind: "intro", start: 0, length: 1.2,
         camera: cameraOn(WORLD_WIDTH / 2, FUTURE_TOP_PIXELS + 160, [], WHOLE_WIDTH_VIEW_PIXELS),
         caption: {
-          kicker: "History " + (iterationIndex + 1) + " of " + story.iterations.length + " · seed " + iteration.seed,
+          kicker: "History " + (iterationIndex + 1) + " of " + story.iterations.length + " · player: " + seatNameOf(iteration),
           headline: "A new future",
-          body: "From " + FUTURE_START_YEAR + " the world unfolds differently: a new seed for the game's engine, every actor played by the game's own bot.",
+          body: "From " + FUTURE_START_YEAR + " the world unfolds differently: a new seed for the game's engine (" + iteration.seed + "), with the player's seat held by " + seatNameOf(iteration) + ". Every actor, the player's seat included, is played by the game's own bot.",
           meta: previous ? "The last history ended in " + titleCase(story.endings[previous.iteration.ending].label) + "; its path stays behind as a faint trace." : "Every history leaves a trace on the sheet.",
         },
       });
       var localBeat = 1.2;
       var divergenceMarked = false;
+      // The first history plays in full; the second only its turning points, faster; the rest as broad sweeps.
+      // In the Interventions mode the one history is the viewer's, played in full at a brisker pace.
+      history.tier = interventionMode ? "intervention" : iterationIndex === 0 ? "full" : iterationIndex === 1 ? "turning-points" : "broad";
+      var historyTitle = interventionMode ? intervention.role.roleName + "'s history" : "History " + (iterationIndex + 1);
+      if (interventionMode) {
+        history.steps[0].caption = {
+          kicker: "Interventions · " + intervention.role.roleName,
+          headline: "Your role: " + intervention.role.roleName,
+          body: "From the winter of " + FUTURE_START_YEAR + " the game's engine plays every actor, yours included. At " + interventionData.turningPointYears.join(", ") + " you choose what your role puts first.",
+          meta: "At each turning point you choose among actions the game offers your role at that moment.",
+        };
+      }
+      if (history.tier === "broad") {
+        buildBroadHistory(history, previous);
+        runningEndings[iteration.ending] = (runningEndings[iteration.ending] || 0) + 1;
+        beat += history.length;
+        histories.push(history);
+        previous = history;
+        return;
+      }
+      if (history.tier === "turning-points") {
+        history.steps[0].caption.headline = "Faster: only the turning points";
+        history.steps[0].caption.body = "This future plays faster and shows only its turning points: world milestones, events felt by the whole world, changes of regime, where it parts from the last history, and its ending, each with the technology behind it.";
+      }
+      var previousEventIdsForTurningPoints = previous ? previous.eventIds : [];
+      var sharedSoFar = true;
       iteration.steps.forEach(function (step) {
-        var stepLength = step.kind === "ending" ? 2.4 : step.kind === "tech" ? TECH_STEP_BEATS : EVENT_STEP_BEATS;
+        // Every event counts for the comparison with the next history, shown or not.
+        if (step.kind === "event") history.eventIds.push(baseId(step.nodeId));
+        if (history.tier === "turning-points") {
+          var stepNode = unionNode(step.nodeId);
+          var isFirstNewEvent = step.kind === "event" && sharedSoFar && previousEventIdsForTurningPoints.indexOf(baseId(step.nodeId)) < 0;
+          if (isFirstNewEvent) sharedSoFar = false;
+          var isTurningPoint = step.kind === "ending" || isFirstNewEvent || (step.kind === "event" && stepNode && (stepNode.category === "milestone" || stepNode.category === "politics" || (stepNode.category === "game" && step.place === "the world")));
+          if (!isTurningPoint) return;
+        }
+        var stepLength = history.tier === "turning-points"
+          ? (step.kind === "ending" ? TURNING_POINT_ENDING_BEATS : TURNING_POINT_STEP_BEATS)
+          : history.tier === "intervention" && step.kind !== "ending"
+          ? (step.kind === "tech" ? INTERVENTION_TECH_STEP_BEATS : INTERVENTION_EVENT_STEP_BEATS)
+          : step.kind === "ending" ? 2.4 : step.kind === "tech" ? TECH_STEP_BEATS : EVENT_STEP_BEATS;
         var stepEdges = step.edges || [];
         var newSources = [];
         stepEdges.forEach(function (edgeId) {
@@ -815,7 +988,6 @@
         var isNew = step.kind === "event" && previous && previousEventIds.indexOf(baseId(step.nodeId)) < 0;
         var isDivergence = isNew && !divergenceMarked;
         if (isDivergence) divergenceMarked = true;
-        if (step.kind === "event") history.eventIds.push(baseId(step.nodeId));
         var record = recordOf(step.nodeId);
         if (step.kind === "event") history.cues.push({ beat: history.start + localBeat + 0.45, kind: "event", nodeId: step.nodeId, isNew: isNew, isDivergence: isDivergence });
         if (step.kind === "tech") history.cues.push({ beat: history.start + localBeat + 0.2, kind: "tech", nodeId: step.nodeId });
@@ -825,13 +997,13 @@
         if (step.kind === "tech") {
           var parentNames = stepEdges.map(function (edgeId) { var parent = prologueNodeById[edgeId.split(">")[0]] || unionNode(edgeId.split(">")[0]); return parent ? titleCase(plainLabel(parent)) : ""; }).filter(Boolean);
           caption = {
-            kicker: seasonYearText(step.year) + " · History " + (iterationIndex + 1) + " · technology reached",
+            kicker: seasonYearText(step.year) + " · " + historyTitle + " · technology reached",
             headline: plainLabel(record.node), body: record.node.note,
             meta: (step.holder ? "First reached by " + titleCase(step.holder) + ". " : "") + (parentNames.length ? "Builds on " + parentNames.join(", ") + "." : ""),
           };
         } else if (step.kind === "event") {
           caption = {
-            kicker: seasonYearText(step.year) + " · History " + (iterationIndex + 1) + categoryWord + (isDivergence ? " · history diverges here" : isNew ? " · new in this history" : ""),
+            kicker: seasonYearText(step.year) + " · " + historyTitle + (history.tier === "turning-points" ? " · turning point" : "") + categoryWord + (isDivergence ? " · history diverges here" : isNew ? " · new in this history" : ""),
             headline: plainLabel(record.node), body: record.node.note, meta: "Fired in " + step.place + ". " + step.activation,
           };
         } else {
@@ -840,9 +1012,9 @@
           var goneNames = previousEventIds.filter(function (eventId) { return currentIds.indexOf(eventId) < 0; }).map(function (eventId) { return plainLabel(nodeById[eventId]); });
           if (goneNames.length > 8) goneNames = goneNames.slice(0, 8).concat(["and " + (goneNames.length - 8) + " more"]);
           caption = {
-            kicker: seasonYearText(step.year) + " · The end of history " + (iterationIndex + 1),
-            headline: titleCase(story.endings[iteration.ending].label),
-            body: story.endings[iteration.ending].text,
+            kicker: seasonYearText(step.year) + " · The end of " + (interventionMode ? historyTitle : "history " + (iterationIndex + 1)),
+            headline: titleCase(endingTextsFor(iteration).label),
+            body: endingTextsFor(iteration).text,
             meta: previous ? addedCount + " new events since the last history" + (goneNames.length ? "; gone: " + goneNames.join(", ") : "") + ". Ending: " + titleCase(story.endings[previous.iteration.ending].label) + " → " + titleCase(story.endings[iteration.ending].label) + ". Your finale: " + record.node.finale + "." : "Your finale: " + record.node.finale + ".",
           };
         }
@@ -867,11 +1039,11 @@
   // A history is laid out when it is first needed (and in the background); then its cameras, cue pitches and trace exist.
   function ensureLayout(history) {
     if (history.layout) return history;
-    var layout = layoutHistory(history.iteration);
+    var layout = layoutHistory(history.iteration, interventionMode ? interventionPinnedRecords : null);
     history.layout = layout;
     function recordOf(nodeId) { return staticRecords[nodeId] || layout.records[nodeId]; }
     history.steps.forEach(function (step) {
-      if (step.kind === "intro") return;
+      if (step.kind === "intro" || step.kind === "sweep") return;
       var record = recordOf(step.nodeId);
       var relatedRecords = step.relatedIds.map(recordOf);
       var focusX = record.yearCentre ? record.x + record.yearCentre.x : record.x;
@@ -880,6 +1052,10 @@
     });
     history.cues.forEach(function (cue) { if (cue.nodeId && recordOf(cue.nodeId)) cue.position = recordOf(cue.nodeId).x / WORLD_WIDTH; });
     history.steps.forEach(function (step) { if (step.kind === "ending") history.cues.forEach(function (cue) { if (cue.kind === "ending") cue.endingKey = recordOf(step.nodeId).node.endingKey; }); });
+    if (history.tier === "broad") {
+      timeBroadHistory(history, recordOf);
+      history.cues.forEach(function (cue) { if (cue.nodeId && recordOf(cue.nodeId)) cue.position = recordOf(cue.nodeId).x / WORLD_WIDTH; });
+    }
     buildTrace(history);
     return history;
   }
@@ -915,6 +1091,85 @@
       group.style.display = "none";
       traceElements[history.index] = group;
     })();
+  }
+
+  // ── The cover: every history's arrows laid over one another ────────────────
+  // Each history is painted at low ink on a canvas behind the title, one layer at a time as the histories are laid
+  // out, so the cover darkens where futures share their paths. The view fills the screen from the 2027 line down.
+  var COVER_LAYER_INTERVAL_MILLISECONDS = 45;
+  var COVER_LINEAGE_ALPHA = 0.075;
+  var COVER_EVENT_ARROW_ALPHA = 0.1;
+  var COVER_EVENT_DOT_ALPHA = 0.12;
+  var COVER_ENDING_ALPHA = 0.45;
+  var COVER_TOP_MARGIN_PIXELS = 60;
+  var coverCanvas = document.getElementById("cover-linework");
+  var coverPaintedCount = 0;
+  var coverLayerScheduled = false;
+  function coverContext() {
+    var cssWidth = coverCanvas.clientWidth;
+    var cssHeight = coverCanvas.clientHeight;
+    if (!cssWidth || !cssHeight) return null;
+    var pixelRatio = window.devicePixelRatio || 1;
+    var regionTop = FUTURE_TOP_PIXELS - COVER_TOP_MARGIN_PIXELS;
+    var regionHeight = ENDING_ROW_PIXELS + COVER_TOP_MARGIN_PIXELS - regionTop;
+    var scale = Math.max(cssWidth / WORLD_WIDTH, cssHeight / regionHeight);
+    var context = coverCanvas.getContext("2d");
+    context.setTransform(pixelRatio * scale, 0, 0, pixelRatio * scale, pixelRatio * (cssWidth - WORLD_WIDTH * scale) / 2, -pixelRatio * scale * regionTop);
+    return context;
+  }
+  function paintCoverLayer(context, history) {
+    context.lineCap = "round";
+    context.strokeStyle = INK_COLOR;
+    history.layout.edges.forEach(function (routedEdge) {
+      var isLineage = routedEdge.kind === "lineage";
+      context.setLineDash(isLineage ? [] : [0.01, EVENT_ARROW_DOT_SPACING_PIXELS]);
+      context.lineWidth = isLineage ? 1.6 : EVENT_ARROW_DOT_DIAMETER_PIXELS;
+      context.globalAlpha = isLineage ? COVER_LINEAGE_ALPHA : COVER_EVENT_ARROW_ALPHA;
+      context.stroke(new Path2D(routedEdge.pathData));
+    });
+    context.setLineDash([]);
+    Object.keys(history.layout.records).forEach(function (nodeId) {
+      var record = history.layout.records[nodeId];
+      if (record.node.kind === "event") {
+        context.globalAlpha = COVER_EVENT_DOT_ALPHA;
+        context.fillStyle = INK_COLOR;
+        context.beginPath();
+        context.arc(record.x, record.y - 5, 2.6, 0, 2 * Math.PI);
+        context.fill();
+      } else if (record.node.kind === "ending") {
+        context.globalAlpha = COVER_ENDING_ALPHA;
+        context.fillStyle = RED_COLOR;
+        context.fillRect(record.x - 4, record.y - 30, 8, 8);
+      }
+    });
+    context.globalAlpha = 1;
+  }
+  // Starts the cover again (at load and on resize): the layers already painted come back at once, the rest follow.
+  function resetCover() {
+    var pixelRatio = window.devicePixelRatio || 1;
+    coverCanvas.width = Math.round(coverCanvas.clientWidth * pixelRatio);
+    coverCanvas.height = Math.round(coverCanvas.clientHeight * pixelRatio);
+    var context = coverContext();
+    if (!context) return;
+    for (var historyIndex = 0; historyIndex < coverPaintedCount; historyIndex++) paintCoverLayer(context, histories[historyIndex]);
+    requestCoverFrame();
+  }
+  // One layer per interval, as soon as its history is laid out.
+  function requestCoverFrame() {
+    if (coverLayerScheduled || !overviewMode || coverPaintedCount >= histories.length) return;
+    coverLayerScheduled = true;
+    setTimeout(paintNextCoverLayer, COVER_LAYER_INTERVAL_MILLISECONDS);
+  }
+  function paintNextCoverLayer() {
+    coverLayerScheduled = false;
+    if (!overviewMode) return;
+    var nextHistory = histories[coverPaintedCount];
+    var context = nextHistory && nextHistory.layout ? coverContext() : null;
+    if (context) {
+      paintCoverLayer(context, nextHistory);
+      coverPaintedCount++;
+    }
+    requestCoverFrame();
   }
 
   // The live history and the one before it (fading out) are drawn; others exist only as traces.
@@ -1242,9 +1497,15 @@
     var cameraTravelFraction = 1;
     var previousStepOnScreen = null;
     if (overviewMode) camera = requestedView || overviewCamera();
-    else {
+    else if (step.kind === "sweep") {
+      var departingSpan = historyIndex > 0 ? ensureLayout(histories[historyIndex - 1]) : prologueSpan;
+      var departingCamera = departingSpan.steps[departingSpan.steps.length - 1].camera || step.camera;
+      camera = sweepCameraAt(step, departingCamera, Math.min(1, Math.max(0, (localBeat - step.start) / step.length)));
+    } else {
       var previousSpan = historyIndex > 0 ? ensureLayout(histories[historyIndex - 1]) : historyIndex === 0 ? prologueSpan : null;
-      var fromCamera = stepIndex === 0 ? (previousSpan ? previousSpan.steps[previousSpan.steps.length - 1].camera : step.camera) : span.steps[stepIndex - 1].camera;
+      var stepBefore = stepIndex > 0 ? span.steps[stepIndex - 1] : null;
+      // After a sweep the camera starts from where the sweep ended.
+      var fromCamera = stepIndex === 0 ? (previousSpan ? previousSpan.steps[previousSpan.steps.length - 1].camera : step.camera) : stepBefore.kind === "sweep" ? stepBefore.cameraEnd : stepBefore.camera;
       var travelBeats = Math.min(step.length * 0.6, 1.1 * eventsPerSecond);
       var progress = easeInOut(Math.min(1, Math.max(0, (localBeat - step.start) / Math.max(0.01, travelBeats))));
       cameraTravelFraction = progress;
@@ -1303,20 +1564,25 @@
 
     // The live history in full ink; the one before fades out while the next begins.
     var keep = [];
+    // A broad sweep draws and fades faster, in step with its shorter length.
+    var broadSweepBeats = history && history.tier === "broad" ? history.steps[0].length : null;
+    var liveFadeBeats = broadSweepBeats ? Math.min(fadeBeats, 0.12 * broadSweepBeats) : fadeBeats;
+    var liveDrawBeats = broadSweepBeats ? Math.min(drawBeats, 0.12 * broadSweepBeats) : drawBeats;
     if (!overviewMode && history) {
       keep.push(historyIndex);
       var liveDrawn = drawHistory(history);
       Object.keys(liveDrawn.records).forEach(function (nodeId) {
         var record = liveDrawn.records[nodeId];
         var appearAt = history.appear[nodeId];
-        setGroupOpacity(record.group, appearAt !== undefined && localBeat >= appearAt ? Math.min(1, (localBeat - appearAt) / fadeBeats) : 0);
+        var fullOpacity = history.tier === "broad" && record.node.kind !== "ending" ? BROAD_LABEL_OPACITY : 1;
+        setGroupOpacity(record.group, appearAt !== undefined && localBeat >= appearAt ? fullOpacity * Math.min(1, (localBeat - appearAt) / liveFadeBeats) : 0);
         if (record.group.newTag) {
           var thisStep = null;
           history.steps.forEach(function (candidate) { if (candidate.nodeId === nodeId) thisStep = candidate; });
           record.group.newTag.style.display = thisStep && thisStep.isNew && appearAt !== undefined && localBeat >= appearAt ? "" : "none";
         }
       });
-      liveDrawn.edges.forEach(function (edgeRecord) { drawOn(edgeRecord, history.edgeAppear[edgeRecord.edge.id], localBeat, drawBeats, 1); });
+      liveDrawn.edges.forEach(function (edgeRecord) { drawOn(edgeRecord, history.edgeAppear[edgeRecord.edge.id], localBeat, liveDrawBeats, 1); });
       if (historyIndex > 0 && localBeat < 1.2) {
         keep.push(historyIndex - 1);
         var fadingHistory = histories[historyIndex - 1];
@@ -1379,7 +1645,8 @@
     // The cursor runs along the year being told; on this sheet that is exactly where the event sits.
     var showCursor = !overviewMode && (step.kind === "event" || step.kind === "tech" || step.kind === "ending");
     cursorLine.style.display = showCursor ? "" : "none";
-    cursorLabel.style.display = showCursor ? "" : "none";
+    var cursorNodeRecord = showCursor ? (staticRecords[step.nodeId] || (drawnHistories[historyIndex] && drawnHistories[historyIndex].records[step.nodeId])) : null;
+    cursorLabel.style.display = showCursor && cursorNodeRecord && cursorNodeRecord.yearCentre && step.kind !== "ending" ? "" : "none";
     if (showCursor) {
       var cursorRecord = staticRecords[step.nodeId] || drawnHistories[historyIndex].records[step.nodeId];
       var cursorY = cursorRecord.y - 26;
@@ -1424,6 +1691,11 @@
       renderTally({}, null, 0);
       setCaption("prologue:" + stepIndex, step.caption);
       document.getElementById("clock").textContent = "The real past" + (step.year ? " · " + wholeYearOf(step.year) : "");
+    } else if (interventionMode) {
+      var role = intervention.role;
+      renderTally(endingReached ? role.endingCounts : {}, endingReached ? history.iteration.ending : null, endingReached ? role.branchCount : 0);
+      setCaption("intervention:" + intervention.chosenIndexes.join("") + ":" + stepIndex, step.caption);
+      document.getElementById("clock").textContent = role.roleName + (step.year ? " · " + wholeYearOf(step.year) : "");
     } else {
       var liveCounts = Object.assign({}, endingCountsBefore[historyIndex]);
       if (endingReached) liveCounts[history.iteration.ending] = (liveCounts[history.iteration.ending] || 0) + 1;
@@ -1444,8 +1716,14 @@
   var paceOutput = document.getElementById("pace-value");
 
   function setBeat(beatPosition) {
-    currentBeat = ((beatPosition % totalBeats) + totalBeats) % totalBeats;
-    scrubber.value = String(Math.round(10000 * currentBeat / totalBeats));
+    if (interventionMode) {
+      var startBeat = playbackStartBeat();
+      currentBeat = Math.min(totalBeats, Math.max(startBeat, beatPosition));
+      scrubber.value = String(Math.round(10000 * (currentBeat - startBeat) / Math.max(0.001, totalBeats - startBeat)));
+    } else {
+      currentBeat = ((beatPosition % totalBeats) + totalBeats) % totalBeats;
+      scrubber.value = String(Math.round(10000 * currentBeat / totalBeats));
+    }
     render(currentBeat);
   }
   // Sounds play only while the sequence plays forward, for the cues crossed since the last frame.
@@ -1477,12 +1755,15 @@
       var beatBefore = currentBeat;
       setBeat(currentBeat + eventsPerSecond * Math.min(0.25, (stamp - lastFrameStamp) / 1000));
       playCues(beatBefore, currentBeat);
+      // Interventions: at the end of what is built so far, stop for the viewer's choice.
+      if (interventionMode && currentBeat >= totalBeats - 1e-6) { pause(); showInterventionStop(); return; }
     }
     lastFrameStamp = stamp;
     requestAnimationFrame(frame);
   }
   function leaveOverview() { if (overviewMode) { overviewMode = false; overlay.hidden = true; } }
   function play() {
+    if (interventionMode && (!intervention || !choicePanel.hidden)) return;
     if (window.HistorySound) window.HistorySound.unlock();
     leaveOverview();
     isPlaying = true;
@@ -1520,6 +1801,7 @@
   window.addEventListener("resize", function () {
     stageAspect = stageElement.clientHeight / Math.max(1, stageElement.clientWidth);
     if (totalBeats) render(currentBeat);
+    if (overviewMode && totalBeats) resetCover();
   });
 
   // Sound on or off, beside the panel button so it stays reachable while the panels are hidden (or the M key).
@@ -1551,9 +1833,21 @@
     } catch (fullScreenError) { /* unsupported: the histories play in the window */ }
   }
   document.getElementById("play-big").addEventListener("click", function () { enterFullScreen(); setBeat(0); play(); });
+  document.getElementById("interventions-big").addEventListener("click", function () { enterFullScreen(); enterInterventions(); });
   document.getElementById("previous-button").addEventListener("click", function () { jumpHistory(-1); });
   document.getElementById("next-button").addEventListener("click", function () { jumpHistory(1); });
-  scrubber.addEventListener("input", function () { leaveOverview(); pause(); setBeat(totalBeats * Number(scrubber.value) / 10000); });
+  scrubber.addEventListener("input", function () {
+    leaveOverview();
+    pause();
+    if (interventionMode) {
+      if (!intervention) return;
+      hideChoicePanel();
+      setBeat(playbackStartBeat() + (totalBeats - playbackStartBeat()) * Number(scrubber.value) / 10000);
+      if (currentBeat >= totalBeats - 1e-6) showInterventionStop();
+      return;
+    }
+    setBeat(totalBeats * Number(scrubber.value) / 10000);
+  });
   paceInput.addEventListener("input", updatePace);
   document.addEventListener("keydown", function (keyEvent) {
     var plainKey = !keyEvent.ctrlKey && !keyEvent.metaKey && !keyEvent.altKey && keyEvent.target.tagName !== "INPUT";
@@ -1584,6 +1878,281 @@
     group.addEventListener("mouseleave", function () { lastCaptionKey = null; render(currentBeat); });
   }
 
+  // ── Interventions: choose a role, then its priority at each turning point ──
+  // The branches were played in advance by the game's engine (pipeline/run-interventions.mjs): for each role, one
+  // game to the first turning point, then one copy per option the game offered, and so on, each to its ending. Here
+  // the viewer's choices pick one path; the history grows by one period per choice and keeps what is already drawn.
+  // The branches (several MB) load only when the Interventions mode is first opened; a packed copy may carry them inline.
+  var interventionData = window.interventionData || null;
+  function loadInterventionData(whenLoaded) {
+    if (interventionData) { whenLoaded(); return; }
+    var scriptElement = document.createElement("script");
+    scriptElement.src = "./interventions-data.js";
+    scriptElement.onload = function () { interventionData = window.interventionData || null; whenLoaded(); };
+    scriptElement.onerror = function () { whenLoaded(); };
+    document.body.appendChild(scriptElement);
+  }
+  var interventionMode = false;
+  var intervention = null;
+  var interventionPinnedRecords = null;
+  var interventionNodesMerged = false;
+  var INTERVENTION_TECH_STEP_BEATS = 0.8;
+  var INTERVENTION_EVENT_STEP_BEATS = 1.0;
+  var ROLE_TYPE_NAMES = { state: "States", corporation: "Companies", nsa: "Movements" };
+  var choicePanel = document.getElementById("choice-panel");
+  var interventionMarks = null;
+
+  function mergeInterventionNodes() {
+    if (interventionNodesMerged) return;
+    interventionNodesMerged = true;
+    interventionData.nodes.forEach(function (node) { if (!nodeById[node.id]) { nodeById[node.id] = node; story.nodes.push(node); } });
+    interventionData.edges.forEach(function (edge) { if (edge.kind === "lineage") lineageEdges.push(edge); });
+  }
+  function currentInterventionNode() {
+    var node = intervention.role.start;
+    intervention.chosenIndexes.forEach(function (optionIndex) { node = node.turningPoint.options[optionIndex]; });
+    return node;
+  }
+  function assembledIteration() {
+    var node = intervention.role.start;
+    var steps = node.steps.slice();
+    intervention.chosenIndexes.forEach(function (optionIndex) { node = node.turningPoint.options[optionIndex]; steps = steps.concat(node.steps); });
+    return { seed: intervention.role.seed, ending: node.ending, endYear: node.endYear, startingTechs: intervention.role.startingTechs, steps: steps };
+  }
+  // Rebuilds the one history from the choices so far; what was already placed stays where it was.
+  function rebuildIntervention() {
+    var earlierHistory = histories.length === 1 && histories[0].tier === "intervention" ? histories[0] : null;
+    interventionPinnedRecords = earlierHistory && earlierHistory.layout ? earlierHistory.layout.records : null;
+    keepDrawn([]);
+    traceElements.forEach(function (traceElement) { if (traceElement && traceElement.parentNode) traceElement.parentNode.removeChild(traceElement); });
+    traceElements = [];
+    histories = [];
+    endingCountsBefore = [];
+    story.iterations = [assembledIteration()];
+    buildHistories();
+    ensureLayout(histories[0]);
+    backgroundLayoutIndex = histories.length;
+    lastTraceCount = -1;
+    drawInterventionMarks();
+  }
+  // A red rule at each turning point already passed, naming the viewer's choice. The rule runs under the words; the
+  // label sits above them, on paper, at the first place near the left end of the rule (just above it, or just below)
+  // where it covers no other label; failing that, at the left end above the rule.
+  var interventionRules = null;
+  var LABEL_SEARCH_SPAN_PIXELS = 1000;
+  var LABEL_HEIGHT_PIXELS = 19;
+  function freeLabelPlace(labelWidth, ruleY) {
+    var occupiedBoxes = Object.keys(staticRecords).map(function (nodeId) { return staticRecords[nodeId].box; })
+      .concat(Object.keys(histories[0].layout.records).map(function (nodeId) { return histories[0].layout.records[nodeId].box; }))
+      .filter(Boolean);
+    var rowTops = [ruleY - LABEL_HEIGHT_PIXELS - 2, ruleY + 3];
+    for (var candidateX = FIELD_LEFT - 20; candidateX <= FIELD_LEFT - 20 + LABEL_SEARCH_SPAN_PIXELS; candidateX += 20) {
+      for (var rowIndex = 0; rowIndex < rowTops.length; rowIndex++) {
+        var rowTop = rowTops[rowIndex];
+        var isFree = occupiedBoxes.every(function (box) {
+          return box.bottom < rowTop - 5 || box.top > rowTop + LABEL_HEIGHT_PIXELS + 5 || box.right < candidateX - 8 || box.left > candidateX + labelWidth + 8;
+        });
+        if (isFree) return { x: candidateX, top: rowTop };
+      }
+    }
+    return { x: FIELD_LEFT - 20, top: rowTops[0] };
+  }
+  function drawInterventionMarks() {
+    if (!interventionRules) interventionRules = createSvgElement("g", { "class": "intervention-rules" }, layers.cursor);
+    if (!interventionMarks) interventionMarks = createSvgElement("g", { "class": "intervention-marks" }, layers.marks);
+    [interventionRules, interventionMarks].forEach(function (group) { while (group.lastChild) group.removeChild(group.lastChild); });
+    var node = intervention.role.start;
+    intervention.chosenIndexes.forEach(function (optionIndex) {
+      var turningPoint = node.turningPoint;
+      var option = turningPoint.options[optionIndex];
+      var ruleY = yearToPixels(turningPoint.year) - 4;
+      createSvgElement("line", { x1: FIELD_LEFT - 30, x2: FIELD_RIGHT + 30, y1: ruleY, y2: ruleY, stroke: RED_COLOR, "stroke-width": "1.2", "stroke-dasharray": "10 6", opacity: "0.7" }, interventionRules);
+      var labelGroup = createSvgElement("g", {}, interventionMarks);
+      var labelBacking = createSvgElement("rect", { fill: PAPER_COLOR, opacity: "0.92" }, labelGroup);
+      var labelText = addText(labelGroup, (turningPoint.year + " · you chose: " + optionTitle(option)).toUpperCase(), { x: 0, y: 0, "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", "letter-spacing": "1.4", fill: RED_COLOR });
+      var labelWidth = labelText.getComputedTextLength();
+      var labelPlace = freeLabelPlace(labelWidth + 10, ruleY);
+      labelText.setAttribute("x", (labelPlace.x + 5).toFixed(1));
+      labelText.setAttribute("y", (labelPlace.top + 14).toFixed(1));
+      labelBacking.setAttribute("x", labelPlace.x.toFixed(1));
+      labelBacking.setAttribute("y", labelPlace.top.toFixed(1));
+      labelBacking.setAttribute("width", (labelWidth + 10).toFixed(1));
+      labelBacking.setAttribute("height", String(LABEL_HEIGHT_PIXELS));
+      node = option;
+    });
+  }
+  function optionTitle(option) { return option.label + (option.targetName ? " → " + option.targetName : ""); }
+
+  function showChoicePanel(kicker, headline, body, meta, buttons, isCompact) {
+    document.getElementById("choice-kicker").textContent = kicker;
+    document.getElementById("choice-headline").textContent = headline;
+    document.getElementById("choice-body").textContent = body;
+    document.getElementById("choice-meta").textContent = meta;
+    var optionsElement = document.getElementById("choice-options");
+    optionsElement.classList.toggle("compact", Boolean(isCompact));
+    while (optionsElement.lastChild) optionsElement.removeChild(optionsElement.lastChild);
+    buttons.forEach(function (entry) {
+      if (entry.group) {
+        var groupElement = document.createElement("div");
+        groupElement.className = "choice-group";
+        groupElement.textContent = entry.group;
+        optionsElement.appendChild(groupElement);
+        return;
+      }
+      var button = document.createElement("button");
+      button.type = "button";
+      if (entry.isPrimary) button.className = "primary";
+      var titleElement = document.createElement("strong");
+      titleElement.textContent = entry.title;
+      button.appendChild(titleElement);
+      if (entry.detail) {
+        var detailElement = document.createElement("small");
+        detailElement.textContent = entry.detail;
+        button.appendChild(detailElement);
+      }
+      button.addEventListener("click", entry.onChoose);
+      optionsElement.appendChild(button);
+    });
+    choicePanel.hidden = false;
+    var firstButton = optionsElement.querySelector("button");
+    if (firstButton) firstButton.focus({ preventScroll: true });
+  }
+  function hideChoicePanel() { choicePanel.hidden = true; }
+
+  function enterInterventions(whenReady) {
+    if (!interventionData) {
+      pause();
+      leaveOverview();
+      showChoicePanel("Interventions", "Loading the branches…", "The histories your choices can lead to are loading.", "", []);
+      loadInterventionData(function () {
+        if (interventionData) enterInterventions(whenReady);
+        else showChoicePanel("Interventions", "Not available", "The branching histories (interventions-data.js) could not be loaded.", "Build them with pipeline/run-interventions.mjs, then build-iterations.mjs.", [{ title: "Back to Glimpses", onChoose: backToGlimpses }]);
+      });
+      return;
+    }
+    pause();
+    leaveOverview();
+    interventionMode = true;
+    document.body.classList.add("interventions");
+    mergeInterventionNodes();
+    showRolePicker();
+    if (whenReady) whenReady();
+  }
+  function showRolePicker() {
+    pause();
+    var buttons = [];
+    ["state", "corporation", "nsa"].forEach(function (roleType) {
+      var rolesOfType = interventionData.roles.filter(function (role) { return role.roleType === roleType; });
+      if (!rolesOfType.length) return;
+      buttons.push({ group: ROLE_TYPE_NAMES[roleType] || roleType });
+      rolesOfType.forEach(function (role) {
+        buttons.push({ title: role.roleName, detail: role.branchCount + " paths · " + Object.keys(role.endingCounts).length + " endings", onChoose: function () { startIntervention(role, []); } });
+      });
+    });
+    buttons.push({ group: "Or" });
+    buttons.push({ title: "Back to Glimpses", detail: "the " + GLIMPSES_HISTORY_COUNT + " histories, one after another", onChoose: backToGlimpses });
+    showChoicePanel("Interventions", "Choose a role",
+      "Every role the game lets a player take: " + interventionData.roles.length + " countries, companies and movements. From the winter of " + FUTURE_START_YEAR + " the game's engine plays every actor; at " + interventionData.turningPointYears.join(", ") + " you choose what your role puts first, and history goes where the game takes it.",
+      "Every option was played out in advance by the game's engine, so each choice leads to a real simulated outcome.", buttons, true);
+  }
+  // A role's branches (interventions/role-<id>.js) load when the role is first chosen; a packed copy carries them inline.
+  function loadInterventionRole(roleSummary, whenLoaded) {
+    var loadedRoles = window.interventionRoles || {};
+    if (loadedRoles[roleSummary.roleId]) { whenLoaded(Object.assign({}, roleSummary, loadedRoles[roleSummary.roleId])); return; }
+    showChoicePanel("Interventions", "Loading " + roleSummary.roleName + "…", "The " + roleSummary.branchCount + " paths open to this role are loading.", "", []);
+    var scriptElement = document.createElement("script");
+    scriptElement.src = "./interventions/role-" + roleSummary.roleId + ".js";
+    scriptElement.onload = function () {
+      var branches = (window.interventionRoles || {})[roleSummary.roleId];
+      if (branches) whenLoaded(Object.assign({}, roleSummary, branches));
+      else showRoleUnavailable(roleSummary);
+    };
+    scriptElement.onerror = function () { showRoleUnavailable(roleSummary); };
+    document.body.appendChild(scriptElement);
+  }
+  function showRoleUnavailable(roleSummary) {
+    showChoicePanel("Interventions", roleSummary.roleName + " is not available", "Its branches (interventions/role-" + roleSummary.roleId + ".js) could not be loaded.", "", [{ title: "Another role", onChoose: showRolePicker }, { title: "Back to Glimpses", onChoose: backToGlimpses }]);
+  }
+  function startIntervention(roleSummary, chosenIndexes, whenStarted) {
+    loadInterventionRole(roleSummary, function (role) {
+      beginIntervention(role, chosenIndexes);
+      if (whenStarted) whenStarted();
+    });
+  }
+  function beginIntervention(role, chosenIndexes) {
+    hideChoicePanel();
+    intervention = { role: role, chosenIndexes: chosenIndexes.slice() };
+    histories = [];
+    rebuildIntervention();
+    setBeat(histories[0].start + 0.001);
+    play();
+  }
+  function chooseOption(optionIndex) {
+    hideChoicePanel();
+    var resumeBeat = currentBeat;
+    intervention.chosenIndexes.push(optionIndex);
+    rebuildIntervention();
+    setBeat(resumeBeat);
+    play();
+  }
+  // At the end of what is built so far: the next turning point's options, or the ending.
+  function showInterventionStop() {
+    var node = currentInterventionNode();
+    var role = intervention.role;
+    if (node.turningPoint) {
+      var turningPoint = node.turningPoint;
+      var turningPointNumber = intervention.chosenIndexes.length + 1;
+      var nextYear = interventionData.turningPointYears[turningPointNumber];
+      var situation = turningPoint.situation;
+      showChoicePanel(
+        "Winter " + turningPoint.year + " · turning point " + turningPointNumber + " of " + interventionData.turningPointYears.length,
+        role.roleName + ": what comes first " + (nextYear ? "until " + nextYear : "from now on") + "?",
+        "AGI progress " + Math.round(situation.agiProgress) + " of 100 · AI risk " + Math.round(situation.aiRisk) + " · global tension " + Math.round(situation.globalTension) + (situation.regime ? " · your regime: " + ({ alib: "anarcho-liberal" }[situation.regime] || situation.regime) : "") + ".",
+        "Three of the actions the game offers " + role.roleName + " now, from different fields. Your choice comes first whenever your role acts (once a year); the game plays the rest of your turn.",
+        turningPoint.options.map(function (option, optionIndex) {
+          return {
+            title: optionTitle(option),
+            detail: option.category.charAt(0).toUpperCase() + option.category.slice(1) + (option.description ? " · " + option.description : ""),
+            onChoose: function () { chooseOption(optionIndex); },
+          };
+        }));
+      return;
+    }
+    var ending = interventionEnding(node.ending);
+    var choiceTexts = [];
+    var walker = role.start;
+    intervention.chosenIndexes.forEach(function (optionIndex) {
+      var option = walker.turningPoint.options[optionIndex];
+      choiceTexts.push(walker.turningPoint.year + ": " + optionTitle(option));
+      walker = option;
+    });
+    var otherEndings = Object.keys(role.endingCounts).sort(function (first, second) { return role.endingCounts[second] - role.endingCounts[first]; })
+      .map(function (endingKey) { return role.endingCounts[endingKey] + " " + titleCase(story.endings[endingKey].label); });
+    showChoicePanel(
+      seasonYearText(node.endYear) + " · the end of your history",
+      titleCase(ending.label),
+      ending.text + " Your finale: " + ending.finale + ".",
+      (choiceTexts.length ? "Your priorities: " + choiceTexts.join("; ") + ". " : "") + "The " + role.branchCount + " paths open to " + role.roleName + " end in: " + otherEndings.join(", ") + ".",
+      [
+        { title: "Choose again", detail: role.roleName + ", from " + FUTURE_START_YEAR, isPrimary: true, onChoose: function () { beginIntervention(role, []); } },
+        { title: "Another role", detail: interventionData.roles.length + " roles", onChoose: showRolePicker },
+        { title: "Back to Glimpses", detail: "the " + GLIMPSES_HISTORY_COUNT + " histories", onChoose: backToGlimpses },
+      ]);
+  }
+  function backToGlimpses() { location.href = location.pathname; }
+  // In the Interventions mode the seat is the viewer's role, which may be a company or a movement.
+  function interventionEnding(endingKey) {
+    var ending = story.endings[endingKey];
+    if (endingKey !== "ousted") return ending;
+    var roleType = intervention.role.roleType;
+    return {
+      label: roleType === "state" ? ending.label : "Your Role Is Ousted",
+      text: (roleType === "state" ? "Your government (" + intervention.role.roleName + ") is overthrown before history resolves." : intervention.role.roleName) + (roleType === "state" ? "" : roleType === "corporation" ? " is broken up or taken over before history resolves." : " is crushed or disbanded before history resolves."),
+      finale: ending.finale,
+    };
+  }
+  function playbackStartBeat() { return interventionMode && histories.length ? histories[0].start : 0; }
+
   function start() {
     while (stageElement.lastChild && stageElement.lastChild.nodeName !== "title") stageElement.removeChild(stageElement.lastChild);
     // Arrows normally pass under the words (each label has a paper backing); with ?arrows=over they are drawn on top.
@@ -1612,9 +2181,24 @@
     document.getElementById("masthead-text").textContent = "Futures played by THE LAST DAY OF AIs. The real past to " + (FUTURE_START_YEAR - 1) + ", then " + story.iterations.length + " simulated futures, each drawn at the years it happened, on one sheet after Alfred H. Barr, Jr.'s 1936 chart.";
     document.getElementById("footnote").textContent = "Above the red " + FUTURE_START_YEAR + " line is the real past: real technologies at the year they first appeared, with who made them, and real events. Below it, every history is a full game from the simulation's engine, one season a turn from the winter of " + FUTURE_START_YEAR + ", with every actor, the player's seat included, played by the game's own bot and no choices scripted. Each history's events sit at the season they happened in that history; when it ends, its path stays as a faint trace." + (HAS_STARTING_STRIP ? " The strip just below the line holds technologies the game gives actors at the start." : "") + " Each history starts from a new seed. The sequence loops.";
     var params = new URLSearchParams(location.search);
+    if (params.get("mode") === "interventions") {
+      setBeat(0);
+      enterInterventions(function () {
+        var requestedRole = interventionData.roles.filter(function (role) { return role.roleId === params.get("role"); })[0];
+        if (!requestedRole) return;
+        startIntervention(requestedRole, (params.get("path") || "").split("").filter(Boolean).map(function (digit) { return Number(digit) - 1; }), function () {
+          pause();
+          var requestedShare = params.get("at") === null ? 0 : Number(params.get("at"));
+          setBeat(playbackStartBeat() + (totalBeats - playbackStartBeat()) * requestedShare);
+          if (currentBeat >= totalBeats - 1e-6) showInterventionStop();
+        });
+      });
+      return;
+    }
     var requestedPosition = params.get("at");
     if (requestedPosition !== null) { leaveOverview(); setBeat(Number(requestedPosition) * totalBeats); }
     else setBeat(0);
+    resetCover();
     setTimeout(layOutInBackground, 50);
   }
 

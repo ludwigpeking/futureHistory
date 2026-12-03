@@ -4,6 +4,7 @@
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
+import { createRecorder, recordTurn } from './game-recorder.mjs';
 
 const [projectDirectory, seedText, forkYearText, policyCsv, rerollCsv, outputPath, protagonistArgument] = process.argv.slice(2);
 const seed = Number(seedText);
@@ -43,10 +44,6 @@ const POLICIES = {
   },
 };
 
-function allActors(world) {
-  return Object.values(world.countries).concat(Object.values(world.corporations), Object.values(world.nonStateActors));
-}
-
 function playScriptedTurn(world, policy) {
   const actor = engine.getActor(world, protagonistId);
   const performed = [];
@@ -66,37 +63,6 @@ function playScriptedTurn(world, policy) {
   return performed;
 }
 
-function createRecorder(world) {
-  const firstTech = {};
-  // Technologies held when the game starts are dated to the year before it.
-  for (const actor of allActors(world)) for (const techId of actor.techs) if (!firstTech[techId]) firstTech[techId] = { year: engine.START_YEAR - 1, holder: actor.id };
-  return { firstTech: firstTech, events: [], decisions: [], regimeChanges: [], globals: [], seenEventCount: world.stats.eventsFired.length, seenRegimeCount: world.stats.regimeChanges.length };
-}
-
-function recordTurn(world, recorder, yearOfTurn, performed) {
-  if (performed && performed.length) recorder.decisions.push({ year: yearOfTurn, actions: performed });
-  const techsAnywhere = new Set();
-  for (const actor of allActors(world)) for (const techId of actor.techs) {
-    techsAnywhere.add(techId);
-    if (!recorder.firstTech[techId]) recorder.firstTech[techId] = { year: yearOfTurn, holder: actor.id };
-  }
-  for (const fired of world.stats.eventsFired.slice(recorder.seenEventCount)) {
-    const gameEvent = eventById[fired.eventId];
-    let present;
-    if (fired.targetId === 'world') present = techsAnywhere;
-    else if (world.countries[fired.targetId]) present = new Set(engine.presentTechsOf(world, fired.targetId));
-    else present = new Set(engine.getActor(world, fired.targetId).techs);
-    const activeDrivers = gameEvent.drivers.filter(function (driver) { return present.has(driver.tech); })
-      .sort(function (first, second) { return second.probability - first.probability; })
-      .map(function (driver) { return { tech: driver.tech, probability: driver.probability }; });
-    recorder.events.push({ year: yearOfTurn, eventId: fired.eventId, targetId: fired.targetId, scope: gameEvent.scope, category: gameEvent.category, drivers: activeDrivers });
-  }
-  recorder.seenEventCount = world.stats.eventsFired.length;
-  for (const change of world.stats.regimeChanges.slice(recorder.seenRegimeCount)) recorder.regimeChanges.push({ year: yearOfTurn, countryId: change.countryId, from: change.from, to: change.to, cause: change.cause });
-  recorder.seenRegimeCount = world.stats.regimeChanges.length;
-  recorder.globals.push({ year: yearOfTurn, agiProgress: +world.globals.agiProgress.toFixed(1), aiRisk: +world.globals.aiRisk.toFixed(1), globalTension: +world.globals.globalTension.toFixed(1) });
-}
-
 // One turn is one season; every record carries the calendar date as a fractional year (2031.5 = summer 2031).
 // The protagonist, played by the bot, acts once a year in its own season like every other computer-played actor.
 function runTurns(world, recorder, policy, stopYear) {
@@ -105,12 +71,12 @@ function runTurns(world, recorder, policy, stopYear) {
     let performed = [];
     if (engine.actsThisSeason(world, protagonistId)) performed = policy && policy.actions ? playScriptedTurn(world, policy) : engine.playTurnForActor(world, protagonistId, 'smart');
     engine.endTurn(world, gameData);
-    recordTurn(world, recorder, yearOfTurn, performed.map(function (entry) { return { actionId: entry.actionId, targetId: entry.targetId || null }; }));
+    recordTurn(engine, eventById, world, recorder, yearOfTurn, performed.map(function (entry) { return { actionId: entry.actionId, targetId: entry.targetId || null }; }));
   }
 }
 
 const world = engine.createGame(gameData, { playerId: protagonistId, seed: seed, autoResearch: true });
-const sharedRecorder = createRecorder(world);
+const sharedRecorder = createRecorder(engine, world);
 runTurns(world, sharedRecorder, null, forkYear);
 const snapshot = JSON.stringify(world);
 const sharedRecorderSnapshot = JSON.stringify(sharedRecorder);

@@ -1,13 +1,16 @@
-// Runs batch-play.mjs for each player role in its own process and merges the results.
+// Runs batch-play.mjs for every role the game lets a player take (game-roles.mjs), each in its own process,
+// at most 14 at a time, and merges the results.
 // Usage: node parallel-batch.mjs <projectDirectory> <gamesPerEntity> <maxTurns> <outputJsonPath> [seedOffset]
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { playableRoles } from './game-roles.mjs';
 
 const [projectDirectory, gamesPerEntity, maxTurns, outputJsonPath, seedOffset] = process.argv.slice(2);
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
-const ENTITIES = ['USA', 'CHN', 'EU', 'IND', 'RUS', 'PRK', 'SGP', 'openai', 'google', 'huawei', 'mars', 'green', 'alqaeda', 'catholic'];
+const ENTITIES = (await playableRoles(projectDirectory)).map(function (role) { return role.id; });
+const PARALLEL_PROCESSES = 14;
 
 function runOne(entityId) {
   return new Promise(function (resolve, reject) {
@@ -23,7 +26,16 @@ function runOne(entityId) {
 }
 
 const startTime = Date.now();
-const parts = await Promise.all(ENTITIES.map(runOne));
+const parts = new Array(ENTITIES.length);
+let nextEntityIndex = 0;
+function runNext() {
+  if (nextEntityIndex >= ENTITIES.length) return Promise.resolve();
+  const entityIndex = nextEntityIndex++;
+  return runOne(ENTITIES[entityIndex]).then(function (part) { parts[entityIndex] = part; return runNext(); });
+}
+const lanes = [];
+for (let laneIndex = 0; laneIndex < Math.min(PARALLEL_PROCESSES, ENTITIES.length); laneIndex++) lanes.push(runNext());
+await Promise.all(lanes);
 const merged = { maxTurns: Number(maxTurns), eventNameById: parts[0].eventNameById, results: [] };
 for (const part of parts) merged.results = merged.results.concat(part.results);
 writeFileSync(outputJsonPath, JSON.stringify(merged));

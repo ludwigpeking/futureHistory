@@ -1,14 +1,20 @@
 // Builds the iterating chart: one union sheet of events, the technologies that activate them, the actors who
 // first reached those technologies and the actors where events fired, plus each simulated history as a path.
 // Usage: node build-iterations.mjs <projectDirectory> <historiesDirectory> <ensembleSummaryJson> <ensembleResultsJson> <output.js|output.json>
-import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+//          [<interventionsDirectory> <interventionsOutput.js>]
+// With the last two, it also builds the Interventions mode's branching histories (from run-interventions.mjs).
+import { readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [projectDirectory, historiesDirectory, ensembleSummaryPath, ensembleResultsPath, outputPath] = process.argv.slice(2);
 const techModule = await import(pathToFileURL(join(projectDirectory, 'engine', 'techData.js')).href);
 const techById = {};
 for (const tech of techModule.TECHS) techById[tech.id] = tech;
+// The game's own one-line description of each action, shown with the Interventions options ("PP" spelled out).
+const engineModule = await import(pathToFileURL(join(projectDirectory, 'engine', 'index.js')).href);
+const actionDescriptionById = {};
+for (const actorType of Object.keys(engineModule.ACTIONS)) for (const action of engineModule.ACTIONS[actorType]) actionDescriptionById[action.id] = (action.description || '').replace(/\bPP\b/g, 'power points');
 const worldEventsRaw = JSON.parse(readFileSync(join(projectDirectory, 'data', 'world_events.json'), 'utf8'));
 const eventById = {};
 for (const gameEvent of (Array.isArray(worldEventsRaw) ? worldEventsRaw : worldEventsRaw.events)) eventById[gameEvent.id] = gameEvent;
@@ -32,6 +38,7 @@ const NAMES = {
   openai: 'OpenAI', tiktok: 'TikTok', asml: 'ASML', tsmc: 'TSMC', skhynix: 'SK Hynix', bhp: 'BHP', arm: 'Arm', EU: 'European Union',
 };
 const MOVEMENTS = ['catholic', 'islamic', 'buddhist', 'opensoc', 'mars', 'green', 'wagner', 'alqaeda'];
+function actorTypeOf(actorId) { return countryById[actorId] ? 'state' : MOVEMENTS.indexOf(actorId) >= 0 ? 'nsa' : 'corporation'; }
 function actorName(actorId) {
   if (NAMES[actorId]) return NAMES[actorId];
   if (countryById[actorId]) return countryById[actorId].name;
@@ -68,7 +75,7 @@ const ENDINGS = {
   corporate_dominion: { label: 'CORPORATE DOMINION', finale: 'Co-existence, managed', text: 'Nations outsource sovereignty to one company\'s governance engine. The terms of service are the constitution.' },
   panopticon_peace: { label: 'THE PANOPTICON PEACE', finale: 'Co-existence, watched', text: 'Total surveillance makes war, crime and dissent impossible. A glass fortress the size of a planet.' },
   time: { label: 'THE CLOCK RUNS OUT', finale: 'Co-existence, unresolved', text: 'No ending fires before 2085. Humans and machines share an unfinished world.' },
-  ousted: { label: 'THE GOVERNMENT FALLS', finale: 'The player is ousted', text: 'China\'s government, the player\'s seat in these games, is overthrown before history resolves.' },
+  ousted: { label: 'THE GOVERNMENT FALLS', finale: 'The player is ousted', text: 'The government of the player\'s country is overthrown before history resolves.' },
 };
 const ENDING_ORDER = ['silicon_ascendancy', 'corporate_dominion', 'time', 'panopticon_peace', 'butlerian_accord', 'great_collapse', 'ousted'];
 
@@ -79,7 +86,7 @@ for (const fileName of files) {
   const fork = JSON.parse(readFileSync(join(historiesDirectory, fileName), 'utf8'));
   for (const branch of fork.branches) {
     runs.push({
-      seed: fork.seed,
+      seed: fork.seed, protagonistId: fork.protagonistId,
       ending: branch.ending || branch.endReason, endYear: branch.endYear, firstTech: branch.firstTech,
       events: fork.shared.events.concat(branch.events),
       regimeChanges: (fork.shared.regimeChanges || []).concat(branch.regimeChanges || []),
@@ -164,7 +171,7 @@ function regimeDescription(change) {
   const agent = byMatch ? plainActorName(byMatch[1]) : '';
   if (/^revolution$/.test(cause)) return { kind: 'revolution', label: 'Revolution in\n' + countryName, agent: '' };
   if (/coup sponsored/.test(cause)) return { kind: 'coup', label: 'Coup in\n' + countryName, agent: 'sponsored by ' + agent };
-  if (/corporate takeover/.test(cause)) return { kind: 'takeover', label: agent + '\nTakes Over ' + countryName, agent: '' };
+  if (/corporate takeover/.test(cause)) return { kind: 'takeover', label: agent + '\nTakes Over ' + countryName, agent: '', ruler: agent };
   if (/self-coup/.test(cause)) return { kind: 'selfcoup', label: countryName + ' Seizes\nTotal Control', agent: '' };
   if (/imposed by the victor/.test(cause)) return { kind: 'imposed', label: countryName + ' Falls\nto the Victor', agent: '' };
   if (/color revolution/.test(cause)) return { kind: 'color', label: 'Color Revolution\nin ' + countryName, agent: 'backed by ' + agent };
@@ -199,7 +206,9 @@ function nodeOf(nodeId, factory) { if (!nodes[nodeId]) nodes[nodeId] = Object.as
 function edgeOf(fromId, toId, kind) { const edgeId = fromId + '>' + toId; if (!edges[edgeId]) edges[edgeId] = { id: edgeId, from: fromId, to: toId, kind: kind }; return edgeId; }
 function techLabel(techId) { return splitLabel(techById[techId].name.toUpperCase(), 16); }
 
-const iterations = runs.map(function (run) {
+// One simulated game → one history on the chart: its technologies, chosen events, regime changes, milestones,
+// forecasts and ending, as steps in time order.
+function buildIteration(run) {
   const steps = [];
   const startingTechs = [];
   const byYear = globalsByYear(run);
@@ -273,13 +282,17 @@ const iterations = runs.map(function (run) {
     const politicsBaseId = 'politics_' + change.countryId + '_' + description.kind + '_' + change.to;
     politicsInstances[politicsBaseId] = (politicsInstances[politicsBaseId] || 0) + 1;
     const nodeId = politicsInstances[politicsBaseId] > 1 ? politicsBaseId + '@' + politicsInstances[politicsBaseId] : politicsBaseId;
-    const node = nodeOf(politicsBaseId, function () { return { kind: 'event', category: 'politics', label: description.label, note: actorName(change.countryId) + ' passes from ' + REGIME_NAMES[change.from] + ' to ' + REGIME_NAMES[change.to] + '.' }; });
+    // A corporate takeover is a company's private army ruling the country as a company town.
+    const regimeNote = description.ruler
+      ? description.ruler + ' takes over ' + actorName(change.countryId) + ' with its private army and rules it as a company town: ' + REGIME_NAMES[change.from] + ' gives way to ' + REGIME_NAMES[change.to] + '.'
+      : actorName(change.countryId) + ' passes from ' + REGIME_NAMES[change.from] + ' to ' + REGIME_NAMES[change.to] + '.';
+    const node = nodeOf(politicsBaseId, function () { return { kind: 'event', category: 'politics', label: description.label, note: regimeNote }; });
     node.years.push(change.year);
     node.uses++;
     const stepEdges = [];
     steps.push({
       kind: 'event', nodeId: nodeId, year: change.year, place: actorName(change.countryId), edges: stepEdges,
-      marks: [{ nodeId: nodeId, year: change.year, when: capitalized(seasonYearText(change.year)), actor: ('now ' + REGIME_NAMES[change.to]).toUpperCase() }],
+      marks: [{ nodeId: nodeId, year: change.year, when: capitalized(seasonYearText(change.year)), actor: (description.ruler ? 'now ruled by ' + description.ruler : 'now ' + REGIME_NAMES[change.to]).toUpperCase() }],
       activation: 'A regime change in the game\'s politics: ' + REGIME_NAMES[change.from] + ' to ' + REGIME_NAMES[change.to] + (description.agent ? ', ' + description.agent : '') + ' (' + change.cause.replace(/[^\p{L}\p{N}\s.,:&/()'-]/gu, '').trim() + ').',
     });
   }
@@ -335,9 +348,11 @@ const iterations = runs.map(function (run) {
   steps.push({ kind: 'ending', nodeId: endingStepId, year: run.endYear, edges: endingEdges, marks: terminalRecord && terminalRecord.drivers.length ? [techMark(terminalRecord.drivers[0].tech)] : [] });
   return {
     seed: run.seed, ending: run.ending, endYear: run.endYear,
+    playerSeat: run.protagonistId ? { id: run.protagonistId, name: actorName(run.protagonistId), type: actorTypeOf(run.protagonistId) } : null,
     startingTechs: startingTechs, steps: steps,
   };
-});
+}
+const iterations = runs.map(buildIteration);
 function titleCaseWords(text) { return text.toLowerCase().replace(/(^|[\s(])\S/g, function (letter) { return letter.toUpperCase(); }); }
 const lineageEdgeIds = Object.keys(edges).filter(function (edgeId) { return edges[edgeId].kind === 'lineage'; });
 
@@ -346,7 +361,7 @@ for (const tech of prologue.techs) if (tech.gameTechId) nodeOf(tech.id, function
 // Every ending exists on the sheet from the start.
 for (const endingKey of ENDING_ORDER) nodeOf('ending_' + endingKey, function () { return { kind: 'ending', label: splitLabel(ENDINGS[endingKey].label, 14), note: ENDINGS[endingKey].text, finale: ENDINGS[endingKey].finale }; });
 
-const nodeList = Object.values(nodes).map(function (node) {
+function outputNode(node) {
   const output = { id: node.id, kind: node.kind, category: node.category, source: node.source, forecastYear: node.forecastYear, label: node.label, note: node.note, uses: node.uses };
   if (node.kind === 'event') {
     output.year = median(node.years); output.share = node.share;
@@ -370,7 +385,8 @@ const nodeList = Object.values(nodes).map(function (node) {
   if (node.kind === 'actor') output.year = median(node.years);
   if (node.kind === 'ending') { output.endingKey = node.id.replace('ending_', ''); output.order = ENDING_ORDER.indexOf(output.endingKey); output.finale = node.finale; }
   return output;
-});
+}
+const nodeList = Object.values(nodes).map(outputNode);
 
 // Iteration order: the histories shuffled with a fixed seed, so the sequence is the same on every build.
 const rest = iterations.slice().sort(function (first, second) { return first.seed - second.seed; });
@@ -519,7 +535,7 @@ const prologuePayload = {
 };
 const storyPayload = JSON.stringify({
   prologue: prologuePayload,
-  playerSeat: { id: 'CHN', name: 'China' }, nodes: nodeList, edges: Object.values(edges), iterations: ordered,
+  nodes: nodeList, edges: Object.values(edges), iterations: ordered,
   endings: ENDINGS, ensemble: { gameCount: ensembleResults.length, endings: ensembleEndings },
 });
 // A .js output is loaded by index.html as window.storyData; a .json output is the raw story.
@@ -532,3 +548,114 @@ console.log('iterations', ordered.length, 'nodes', nodeList.length, 'edges', Obj
 const kindCounts = {};
 for (const node of nodeList) kindCounts[node.kind + (node.role ? '/' + node.role : '')] = (kindCounts[node.kind + (node.role ? '/' + node.role : '')] || 0) + 1;
 console.log(JSON.stringify(kindCounts), 'steps per iteration', (ordered.reduce(function (sum, iteration) { return sum + iteration.steps.length; }, 0) / ordered.length).toFixed(1));
+
+// ── Interventions: the branching histories of run-interventions.mjs ─────────
+// Every leaf of a role's tree (one path of choices) is built as a history like the ones above. The viewer only ever
+// needs the steps between two turning points once per choice, so each choice keeps just the steps of its own period,
+// taken from the first history that passes through it; the shared start is kept once per role. Nodes and links that
+// never occur in the 115 histories are added, placed beside what they come from.
+const [interventionsDirectory, interventionsOutputPath] = process.argv.slice(7);
+if (interventionsDirectory && interventionsOutputPath) buildInterventions();
+
+function buildInterventions() {
+  const mainNodeIds = new Set(nodeList.map(function (node) { return node.id; }));
+  const mainEdgeIds = new Set(Object.keys(edges));
+  const embedXById = {};
+  for (const node of nodeList) embedXById[node.id] = node.embedX;
+  const rolesInfo = JSON.parse(readFileSync(join(interventionsDirectory, 'roles.json'), 'utf8'));
+  // The index (roles, new nodes and links) goes to the given file; each role's branches to interventions/role-<id>.js
+  // beside it, loaded by the page only when that role is chosen.
+  const interventionsOutputDirectory = join(dirname(interventionsOutputPath), 'interventions');
+  rmSync(interventionsOutputDirectory, { recursive: true, force: true });
+  mkdirSync(interventionsOutputDirectory, { recursive: true });
+  let roleFileBytes = 0;
+  const turningPointYears = rolesInfo.turningPointYears;
+  let leafTotal = 0;
+  const roles = rolesInfo.roleIds.map(function (roleId) {
+    const roleRun = JSON.parse(readFileSync(join(interventionsDirectory, 'role-' + roleId + '.json'), 'utf8'));
+    // Leaves in depth-first order, each with the path of option numbers that leads to it.
+    const leafByPath = {};
+    const leafPaths = [];
+    function collectLeaves(treeNode, pathText, segments) {
+      const pathSegments = segments.concat([treeNode.segment]);
+      if (!treeNode.next) {
+        const run = {
+          seed: roleRun.seed, ending: treeNode.ending, endYear: treeNode.endYear, firstTech: treeNode.firstTech,
+          events: [].concat.apply([], pathSegments.map(function (segment) { return segment.events; })),
+          regimeChanges: [].concat.apply([], pathSegments.map(function (segment) { return segment.regimeChanges; })),
+          globals: [].concat.apply([], pathSegments.map(function (segment) { return segment.globals; })),
+        };
+        leafByPath[pathText] = buildIteration(run);
+        leafPaths.push(pathText);
+        return;
+      }
+      treeNode.next.options.forEach(function (option, optionIndex) { collectLeaves(option.result, pathText + (optionIndex + 1), pathSegments); });
+    }
+    collectLeaves(roleRun.tree, '', []);
+    leafTotal += leafPaths.length;
+    function firstLeafUnder(pathText) { return leafByPath[leafPaths.find(function (candidate) { return candidate.indexOf(pathText) === 0; })]; }
+    function stepsBetween(iteration, fromYear, toYear) {
+      return iteration.steps.filter(function (step) { return step.year >= fromYear && step.year < toYear; });
+    }
+    // Each choice: the steps of its own period, then the next turning point or the ending.
+    function outputChoice(treeNode, pathText, fromYear, depth) {
+      const toYear = treeNode.next ? treeNode.next.year : Infinity;
+      const output = { steps: stepsBetween(firstLeafUnder(pathText), fromYear, toYear) };
+      if (treeNode.next) {
+        output.turningPoint = {
+          year: treeNode.next.year, situation: treeNode.next.situation,
+          options: treeNode.next.options.map(function (option, optionIndex) {
+            return Object.assign({ actionId: option.actionId, label: option.label, category: option.category, description: actionDescriptionById[option.actionId] || '', targetName: option.targetName },
+              outputChoice(option.result, pathText + (optionIndex + 1), treeNode.next.year, depth + 1));
+          }),
+        };
+      } else {
+        output.ending = treeNode.ending;
+        output.endYear = treeNode.endYear;
+      }
+      return output;
+    }
+    const firstLeaf = leafByPath[leafPaths[0]];
+    const rolePayload = JSON.stringify({ startingTechs: firstLeaf.startingTechs, start: outputChoice(roleRun.tree, '', -Infinity, 0) });
+    roleFileBytes += rolePayload.length;
+    writeFileSync(join(interventionsOutputDirectory, 'role-' + roleId + '.js'), [generatedHeader, 'window.interventionRoles = window.interventionRoles || {};', 'window.interventionRoles[' + JSON.stringify(roleId) + '] = ' + rolePayload + ';', ''].join('\n'));
+    return {
+      roleId: roleId, roleName: plainActorName(roleRun.roleName), roleType: roleRun.roleType, seed: roleRun.seed,
+      endingCounts: leafPaths.reduce(function (counts, pathText) { const key = leafByPath[pathText].ending; counts[key] = (counts[key] || 0) + 1; return counts; }, {}),
+      branchCount: leafPaths.length,
+    };
+  });
+
+  // Nodes the 115 histories never reached: placed beside what they come from (a technology's prerequisites, an
+  // event's cause), a regime change beside the other regime changes of its country.
+  const newNodes = Object.values(nodes).filter(function (node) { return !mainNodeIds.has(node.id); }).map(function (node) {
+    const output = outputNode(node);
+    output.uses = 0;
+    return output;
+  });
+  const newEdges = Object.values(edges).filter(function (edge) { return !mainEdgeIds.has(edge.id); }).map(function (edge) { return Object.assign({}, edge, { uses: 0 }); });
+  function averageOf(values) { return values.length ? values.reduce(function (sum, value) { return sum + value; }, 0) / values.length : null; }
+  function stableJitter(text) { let hash = 7; for (let index = 0; index < text.length; index++) hash = (hash * 31 + text.charCodeAt(index)) >>> 0; return ((hash % 1000) / 1000 - 0.5) * 0.04; }
+  for (let pass = 0; pass < 3; pass++) {
+    for (const node of newNodes) {
+      if (node.embedX !== undefined && pass > 0) continue;
+      const sources = Object.values(edges).filter(function (edge) { return baseId(edge.to) === node.id && embedXById[edge.from] !== undefined; }).map(function (edge) { return embedXById[edge.from]; });
+      const targets = Object.values(edges).filter(function (edge) { return edge.from === node.id && embedXById[baseId(edge.to)] !== undefined; }).map(function (edge) { return embedXById[baseId(edge.to)]; });
+      let position = averageOf(sources);
+      if (position === null) position = averageOf(targets);
+      if (position === null && node.category === 'politics') {
+        const countryPrefix = node.id.split('_').slice(0, 2).join('_') + '_';
+        position = averageOf(nodeList.filter(function (other) { return other.id.indexOf(countryPrefix) === 0; }).map(function (other) { return other.embedX; }))
+          || averageOf(nodeList.filter(function (other) { return other.category === 'politics'; }).map(function (other) { return other.embedX; }));
+      }
+      if (position === null) continue;
+      node.embedX = +Math.min(0.97, Math.max(0.03, position + stableJitter(node.id))).toFixed(4);
+      embedXById[node.id] = node.embedX;
+    }
+  }
+  for (const node of newNodes) if (node.embedX === undefined) { node.embedX = +(0.5 + stableJitter(node.id) * 10).toFixed(4); embedXById[node.id] = node.embedX; }
+
+  const interventionsPayload = JSON.stringify({ turningPointYears: turningPointYears, roles: roles, nodes: newNodes, edges: newEdges });
+  writeFileSync(interventionsOutputPath, [generatedHeader, 'window.interventionData = ' + interventionsPayload + ';', ''].join('\n'));
+  console.log('interventions', roles.length, 'roles', leafTotal, 'branches', newNodes.length, 'new nodes', newEdges.length, 'new links; index', (interventionsPayload.length / 1e6).toFixed(2) + ' MB, role files', (roleFileBytes / 1e6).toFixed(2) + ' MB');
+}

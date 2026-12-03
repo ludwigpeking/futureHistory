@@ -23,10 +23,10 @@ const profileDirectory = path.join(shotsDirectory, '.profile');
 const pageUrl = url.pathToFileURL(path.resolve(pageArgument)).href;
 
 positions.forEach(function (position) {
-  const target = position === 'overview' ? pageUrl : /^(view|panels|order|arrows)=/.test(position) ? pageUrl + '?' + position : pageUrl + '?at=' + position;
+  const target = position === 'overview' ? pageUrl : /^(view|panels|order|arrows|mode)=/.test(position) ? pageUrl + '?' + position : pageUrl + '?at=' + position;
   const shotPath = path.join(shotsDirectory, 'shot-' + position.replace(/[^0-9a-z.]+/gi, '_') + '.png');
   childProcess.spawnSync(browserPath, [
-    '--headless=new', '--disable-gpu', '--hide-scrollbars', '--window-size=1500,1150', '--virtual-time-budget=12000',
+    '--headless=new', '--disable-gpu', '--hide-scrollbars', '--window-size=1500,1150', '--virtual-time-budget=20000',
     '--user-data-dir=' + profileDirectory, '--screenshot=' + shotPath, target,
   ], { stdio: 'ignore' });
   console.log((filesystem.existsSync(shotPath) ? 'wrote ' : 'FAILED ') + shotPath);

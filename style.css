@@ -75,7 +75,10 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
 .transport .pace output { min-width: 82px; font-variant-numeric: tabular-nums; }
 .transport .clock { font-family: var(--font-display); font-size: 18px; font-variant-numeric: tabular-nums; min-width: 180px; text-align: right; }
 
-.play-overlay { position: fixed; inset: 0; z-index: 1; display: grid; place-items: center; background: rgba(217, 210, 194, 0.3); }
+.play-overlay { position: fixed; inset: 0; z-index: 1; display: grid; place-items: center; background: var(--paper, #d9d2c2); }
+/* The cover: every simulated history's arrows laid over one another; where futures agree, the ink is darkest. */
+.cover-linework { position: absolute; inset: 0; width: 100%; height: 100%; }
+.play-overlay button { position: relative; }
 .play-overlay button {
   font-family: Oswald, 'Arial Narrow', sans-serif; font-size: clamp(34px, 6vw, 96px); line-height: 1; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600;
   color: #e3dccb; background: var(--barr-red); border: 0; padding: 0.28em 0.6em 0.32em; cursor: pointer; box-shadow: 0 10px 30px -12px rgba(0,0,0,0.5);
@@ -90,3 +93,43 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
   .transport .pace input { width: 90px; }
   .transport .clock { min-width: 0; text-align: left; }
 }
+
+/* The cover offers two modes: Glimpses (the title) and Interventions beneath it. */
+.cover-modes { position: relative; display: grid; justify-items: center; gap: 14px; }
+.play-overlay .cover-secondary {
+  font-family: var(--font-chart); font-size: clamp(15px, 1.6vw, 20px); font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--ink); background: var(--panel); border: 1px solid var(--ink); padding: 0.55em 1.2em 0.6em; box-shadow: none;
+  display: grid; gap: 2px; justify-items: center;
+}
+.play-overlay .cover-secondary span { font-size: 0.62em; font-weight: 400; letter-spacing: 0.12em; color: var(--ink-muted); }
+.play-overlay .cover-secondary:hover { border-color: var(--barr-red); color: var(--barr-red); }
+
+/* Interventions: the choice panel floats at the foot of the sheet, over the transport. */
+.choice-panel {
+  position: fixed; z-index: 4; left: 50%; transform: translateX(-50%); bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  width: min(720px, calc(100vw - 2 * var(--gutter))); box-sizing: border-box; max-height: calc(100vh - 90px); overflow-y: auto;
+  padding: 14px 16px 12px; display: grid; gap: 6px;
+  background: var(--panel); border: 1px solid var(--panel-rule); box-shadow: 0 14px 40px -18px rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+}
+.choice-panel .kicker { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--barr-red); font-weight: 500; }
+.choice-panel .headline { margin: 0; font-family: var(--font-display); font-weight: 500; font-size: 23px; line-height: 1.12; text-transform: uppercase; text-wrap: balance; }
+.choice-panel .body { margin: 0; font-size: 13.5px; line-height: 1.45; }
+.choice-panel .meta { margin: 2px 0 0; font-size: 12px; color: var(--ink-muted); line-height: 1.4; }
+.choice-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; margin-top: 4px; }
+.choice-options .choice-group { grid-column: 1 / -1; font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-muted); margin-top: 4px; }
+.choice-options button {
+  font: inherit; text-align: left; color: var(--ink); background: rgba(255, 255, 255, 0.18); border: 1px solid var(--panel-rule);
+  padding: 9px 11px; cursor: pointer; display: grid; gap: 2px;
+}
+.choice-options button:hover { border-color: var(--barr-red); }
+.choice-options button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.choice-options button strong { font-weight: 600; font-size: 14.5px; line-height: 1.25; }
+.choice-options button small { font-size: 11.5px; color: var(--ink-muted); line-height: 1.35; }
+.choice-options button.primary { background: var(--barr-red); border-color: var(--barr-red); color: #f1ead9; }
+.choice-options button.primary small { color: rgba(241, 234, 217, 0.85); }
+body.interventions #previous-button, body.interventions #next-button { display: none; }
+.choice-options.compact { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.choice-options.compact button { padding: 6px 9px; gap: 1px; }
+.choice-options.compact button strong { font-size: 13.5px; }
+.choice-options.compact button small { font-size: 11px; }

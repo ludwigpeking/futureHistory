@@ -105,6 +105,8 @@ const politicalKinds = {
   election: ['选举转型', 'An election brings to power a party that changes the regime.', '选举使一个改变政体的政党上台。'],
   selfcoup: ['自我政变', 'The ruler suspends the constitution to stay in power.', '执政者中止宪法以继续掌权。'],
   imposed: ['强加极权', 'The rulers impose total control on the country.', '统治者对全国强加全面控制。'],
+  takeover: ['企业接管', 'A company\'s private army seizes a failing state and rules it as a company town (authoritarian rule).', '企业以私人武装夺取一个失败国家，把它当作公司城统治（威权统治）。'],
+  opening: ['民主开放', 'An authoritarian government opens the way to democracy.', '威权政府主动开放，走向民主。'],
   other: ['其他', 'Another route to a new regime, such as rule hardening step by step.', '其他途径的政体变化，例如统治逐步收紧。'],
 };
 output += '\n## 7. Regime changes · 政权更迭\n\n' + politicalNodes.length + ' regime changes from the game\'s politics, named "<Kind> in <Country>" (e.g. "' + kindExamples.revolution + '"). The chart shows the more notable ones, at most one every three years.\n\n'
