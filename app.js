@@ -17,8 +17,17 @@
   var LINE_GREY_COLOR = "#55514a";
   var LINE_STRONG_COLOR = "#000000";
   var FONT_FAMILY = "Jost, Futura, 'Century Gothic', sans-serif";
+  var DISPLAY_FAMILY = "Oswald, 'Arial Narrow', sans-serif";
+  // Type sizes, in sheet pixels (the axes and headings as in 0.7H).
+  var TYPE = {
+    chapter: 36, decade: 30, fiveYear: 20, year: 14,
+    divergence: 19,
+    // The nodes keep upstream's own sizes.
+    milestone: 15, ending: 19, event: 17, tech: 16, mark: 11.5, finale: 12, tally: 13, newTag: 11,
+  };
   var TECH_LINE_PIXELS = 18;
   var EVENT_LINE_PIXELS = 19;
+  var ENDING_LINE_PIXELS = 21;
   var TECH_ABOVE_EVENT_PIXELS = 76;
   var TECH_ABOVE_TECH_PIXELS = 110;
   var MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -27,12 +36,13 @@
   var prologue = story.prologue;
   // The futures play in a new order on every load. ?order=fixed keeps the stored order; ?order=<number> gives a
   // repeatable shuffle (for screenshots and checks).
+  // A load without ?order draws its own number, so a return from the Interventions can bring back the same order.
+  var futuresOrder = new URLSearchParams(location.search).get("order");
   (function shuffleFutures() {
-    var requestedOrder = new URLSearchParams(location.search).get("order");
-    if (requestedOrder === "fixed") return;
-    var shuffleState = requestedOrder !== null && !isNaN(Number(requestedOrder)) ? (Number(requestedOrder) >>> 0) || 1 : null;
+    if (futuresOrder === "fixed") return;
+    if (futuresOrder === null || isNaN(Number(futuresOrder))) futuresOrder = String(1 + Math.floor(Math.random() * 0x7ffffffe));
+    var shuffleState = (Number(futuresOrder) >>> 0) || 1;
     function randomFraction() {
-      if (shuffleState === null) return Math.random();
       shuffleState = (shuffleState * 1103515245 + 12345) & 0x7fffffff;
       return shuffleState / 0x80000000;
     }
@@ -43,7 +53,47 @@
     }
     story.iterations = shuffled;
   })();
+  // Two histories are curated and always come first, whatever the order of the rest: the one told in full is dark
+  // (the Great Collapse, through the lives it empties on the way), the one told by its turning points is livable
+  // (the Butlerian Accord). Both were chosen for what happens to people in them and for carrying little contested politics.
+  // The second was also chosen because its ending is prepared: people refuse the machines (the Biological Luddites,
+  // the Luddite Riots), a treaty and an alignment proof arrive, a mass movement demands a ceiling on thinking
+  // machines, a machine is caught deceiving its makers, and only then is the accord signed.
+  var CURATED_FULL_HISTORY_SEED = 1039;
+  var CURATED_TURNING_POINTS_HISTORY_SEED = 1064;
+  // A history told by its turning points also shows the signs of its ending, wherever they happen: the events
+  // through which that ending comes about, and the technologies that make it possible, at the moment each is reached.
+  var ENDING_SIGN_EVENT_IDS = {
+    butlerian_accord: [
+      "event_biological_luddites", "event_luddite_riots", "event_stop_the_machines", "event_teamsters_last_stand", "event_green_backlash",
+      "event_encyclical_on_machines", "event_humanist_coalition", "event_butlerian_movement", "event_alignment_breakthrough", "event_treacherous_turn",
+    ],
+  };
+  var ENDING_SIGN_TECHNOLOGY_IDS = { butlerian_accord: ["tech_intl_treaty"] };
+  (function putCuratedHistoriesFirst() {
+    var curated = [CURATED_FULL_HISTORY_SEED, CURATED_TURNING_POINTS_HISTORY_SEED].map(function (seed) {
+      return story.iterations.filter(function (iteration) { return iteration.seed === seed; })[0];
+    }).filter(Boolean);
+    story.iterations = curated.concat(story.iterations.filter(function (iteration) { return curated.indexOf(iteration) < 0; }));
+  })();
+  // The Glimpses' histories, kept for the individual of the Interventions (whose history is drawn from them).
+  var glimpsesIterations = story.iterations.slice();
+  // The four acts are the default; ?mode=full keeps the loop through every history.
+  var actsEnabled = ["full", "interventions"].indexOf(new URLSearchParams(location.search).get("mode")) < 0 && new URLSearchParams(location.search).get("bake") === null;
   var GLIMPSES_HISTORY_COUNT = story.iterations.length;
+  // How many histories each node appears in, and each ending.
+  var historiesWith = {};
+  var endingTotals = {};
+  story.iterations.forEach(function (iteration) {
+    var seenInHistory = {};
+    (iteration.startingTechs || []).concat(iteration.steps).forEach(function (step) {
+      var nodeId = step.nodeId.split("@")[0];
+      if (seenInHistory[nodeId]) return;
+      seenInHistory[nodeId] = true;
+      historiesWith[nodeId] = (historiesWith[nodeId] || 0) + 1;
+    });
+    endingTotals[iteration.ending] = (endingTotals[iteration.ending] || 0) + 1;
+  });
   var stageElement = document.getElementById("stage");
   var nodeById = {};
   story.nodes.forEach(function (node) { nodeById[node.id] = node; });
@@ -179,7 +229,7 @@
       if (step.kind !== "event" && step.kind !== "ending") return;
       var node = prologueNodeById[step.nodeId] || unionNode(step.nodeId);
       if (!node) return;
-      if (step.kind === "ending") { span.livabilityEntries.ending = { appearAt: span.appear[step.nodeId], livability: ENDING_LIVABILITY[node.endingKey] }; return; }
+      if (step.kind === "ending") { span.livabilityEntries.ending = { appearAt: span.appear[step.nodeId], livability: ENDING_LIVABILITY[node.endingKey], endingKey: node.endingKey }; return; }
       var rating = ratingOf(step.nodeId);
       if (!rating || typeof step.year !== "number") return;
       span.livabilityEntries.events.push({ year: step.year, impact: rating.impact, isCatastrophe: darknessOf(node).isCatastrophe });
@@ -231,12 +281,41 @@
     var linear = rgb.map(function (channel) { var unit = channel / 255; return unit <= 0.03928 ? unit / 12.92 : Math.pow((unit + 0.055) / 1.055, 2.4); });
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
   }
+  // The Great Collapse darkens the whole sheet, not only its paper: as the ending arrives, the words and lines go
+  // dark with the background until nothing drawn on the sheet shows, stay so for about a second, and then return in
+  // light ink on the dark paper. The interface (year, caption, transport, buttons) is not part of the sheet and stays.
+  // 0 is the sheet as drawn, 1 all dark. Measured in beats from the moment the ending appears.
+  var COLLAPSE_DARKEN_BEATS = 0.4;
+  var COLLAPSE_DARK_HOLD_BEATS = 0.5;
+  // Before the darkening starts the ending stays in view, so it can be read (half a beat is a second at pace 1).
+  var COLLAPSE_SEEN_BEATS = 0.5;
+  var COLLAPSE_RETURN_BEATS = 0.4;
+  var lastCollapseDarkness = 0;
+  // For a still picture of the sheet (window.historyStill): the paper keeps its main colours whatever the history's mood.
+  var stillKeepsMainColours = false;
+  function collapseDarknessAt(span, localBeat) {
+    if (!span || stillKeepsMainColours) return 0;
+    var ending = livabilityEntriesOf(span).ending;
+    if (!ending || ending.endingKey !== "great_collapse" || ending.appearAt === undefined) return 0;
+    var beatsSinceEnding = localBeat - ending.appearAt - COLLAPSE_SEEN_BEATS;
+    if (beatsSinceEnding <= 0) return 0;
+    if (beatsSinceEnding < COLLAPSE_DARKEN_BEATS) return beatsSinceEnding / COLLAPSE_DARKEN_BEATS;
+    if (beatsSinceEnding < COLLAPSE_DARKEN_BEATS + COLLAPSE_DARK_HOLD_BEATS) return 1;
+    return Math.max(0, 1 - (beatsSinceEnding - COLLAPSE_DARKEN_BEATS - COLLAPSE_DARK_HOLD_BEATS) / COLLAPSE_RETURN_BEATS);
+  }
   // Above the neutral level the paper lightens toward cream; below it, it darkens, slowly at first.
   function updateSheetMood(span, localBeat, year) {
+    if (stillKeepsMainColours) span = null;
     var livability = span ? livabilityAt(span, localBeat, year) : NEUTRAL_LIVABILITY;
     var sheetRgb = livability >= NEUTRAL_LIVABILITY
       ? mixColors(PAPER_COLOR, LIGHT_SHEET_COLOR, (livability - NEUTRAL_LIVABILITY) / (1 - NEUTRAL_LIVABILITY))
       : mixColors(PAPER_COLOR, DARK_SHEET_COLOR, Math.pow((NEUTRAL_LIVABILITY - livability) / NEUTRAL_LIVABILITY, DARKENING_CURVE_EXPONENT));
+    var collapseDarkness = collapseDarknessAt(span, localBeat);
+    if (collapseDarkness > 0) sheetRgb = sheetRgb.map(function (channel) { return Math.round(channel * (1 - collapseDarkness)); });
+    if (collapseDarkness !== lastCollapseDarkness) {
+      lastCollapseDarkness = collapseDarkness;
+      stageElement.style.setProperty("--collapse-darkness", collapseDarkness.toFixed(3));
+    }
     var sheetColor = "rgb(" + sheetRgb.join(", ") + ")";
     if (sheetColor === lastSheetColor) return;
     lastSheetColor = sheetColor;
@@ -404,13 +483,17 @@
   function drawAxes(layers) {
     var axisFont = { "text-anchor": "middle", "font-family": FONT_FAMILY, "font-weight": "500", "font-size": "19", fill: "#b8463b" };
     function yearLabel(year, text) {
-      addText(layers.yearLabels, text || String(year), Object.assign({ x: 36, y: yearToPixels(year) + 6 }, axisFont));
-      addText(layers.yearLabels, text || String(year), Object.assign({ x: WORLD_WIDTH - 36, y: yearToPixels(year) + 6 }, axisFont));
+      // Decades lead, five-year marks follow, single years stay quiet.
+      var isDecade = year % 10 === 0;
+      var labelFont = Object.assign({}, axisFont, isDecade ? { "font-family": DISPLAY_FAMILY, "font-size": TYPE.decade, "font-weight": "600" } : year % 5 === 0 || year === FUTURE_START_YEAR ? { "font-size": TYPE.fiveYear } : { "font-size": TYPE.year, "font-weight": "400" });
+      var labelY = yearToPixels(year) + (isDecade ? 11 : 6);
+      addText(layers.yearLabels, text || String(year), Object.assign({ x: 36, y: labelY }, labelFont));
+      addText(layers.yearLabels, text || String(year), Object.assign({ x: WORLD_WIDTH - 36, y: labelY }, labelFont));
     }
     for (var prologueYear = PROLOGUE_FIRST_YEAR; prologueYear < FUTURE_START_YEAR; prologueYear += 1) yearLabel(prologueYear);
     yearLabel(FUTURE_START_YEAR);
     for (var futureYear = 2030; futureYear <= LAST_SHEET_YEAR; futureYear += 5) yearLabel(futureYear);
-    var sectionFont = { "font-family": FONT_FAMILY, "font-size": "15", "font-weight": "600", "letter-spacing": "3", fill: RED_COLOR };
+    var sectionFont = { "font-family": "Oswald, 'Arial Narrow', sans-serif", "font-size": "36", "font-weight": "600", "letter-spacing": "1.5", fill: RED_COLOR };
     addText(layers.yearLabels, "THE REAL PAST", Object.assign({ x: 90, y: headerTopPixels + 50 }, sectionFont));
     // The 2027 line: where the real past ends and the simulated futures begin.
     createSvgElement("line", { x1: 70, y1: PROLOGUE_BOTTOM_PIXELS - 20, x2: WORLD_WIDTH - 70, y2: PROLOGUE_BOTTOM_PIXELS - 20, stroke: RED_COLOR, "stroke-width": "1.6" }, layers.axes);
@@ -423,10 +506,11 @@
 
   // ── Node drawings, measured so brackets never touch their text ───────────
   // The actor is a red mark inside the node: who reached a technology first, or where an event fired.
-  // Size of the year-and-place line under every node; the centre year uses the same size.
-  var MARK_FONT_SIZE = "11.5";
   function buildMarkText(group, baselineY, whenText, actorText) {
-    var textElement = createSvgElement("text", { x: 0, y: baselineY, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": MARK_FONT_SIZE, fill: SUB_COLOR, "letter-spacing": "0.3" }, group);
+    // Times and actors begin with a capital and go on in lower case (names and abbreviations keep their own spelling).
+    whenText = String(whenText || "");
+    whenText = whenText.charAt(0).toUpperCase() + whenText.slice(1);
+    var textElement = createSvgElement("text", { x: 0, y: baselineY, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": TYPE.mark, fill: SUB_COLOR, "letter-spacing": "0.3" }, group);
     // The year in the mark has its own span, so the cursor's year can take its place while the node is being told.
     var yearMatches = String(whenText).match(/\d{4}/g);
     var yearText = yearMatches ? yearMatches[yearMatches.length - 1] : "";
@@ -434,13 +518,74 @@
     var beforeYearSpan = createSvgElement("tspan", {}, textElement);
     var yearSpan = createSvgElement("tspan", {}, textElement);
     var afterYearSpan = createSvgElement("tspan", {}, textElement);
-    var actorSpan = createSvgElement("tspan", { fill: RED_COLOR, "font-weight": "600", "letter-spacing": "1" }, textElement);
+    var actorSpan = createSvgElement("tspan", { fill: RED_COLOR, "font-weight": "600", "letter-spacing": "0.3" }, textElement);
     beforeYearSpan.textContent = yearIndex >= 0 ? whenText.slice(0, yearIndex) : whenText;
     yearSpan.textContent = yearText;
     afterYearSpan.textContent = (yearIndex >= 0 ? whenText.slice(yearIndex + yearText.length) : "") + (actorText ? " · " : "");
-    actorSpan.textContent = actorText || "";
+    actorSpan.textContent = capitalizedName(actorText);
     if (yearText) group.markYear = { textElement: textElement, span: yearSpan, firstCharacterIndex: beforeYearSpan.textContent.length, characterCount: yearText.length };
     return textElement;
+  }
+  // Every technology's bracket is the same curve at a different size: a parabola whose depth is a fixed share of its
+  // half width, so all of them leave the rim at the same angle. It is just wide enough for the label above it, and for
+  // the mark inside to clear the line at its corners.
+  var BRACKET_DEPTH_RATIO = 0.22;
+  var BRACKET_MARK_FOOT_PIXELS = 16;
+  var BRACKET_LABEL_MARGIN_PIXELS = 10;
+  function bracketHalfWidth(halfLabel, halfMark) {
+    // depth × (1 − (halfMark / halfWidth)²) = foot, solved for the half width.
+    var reach = BRACKET_MARK_FOOT_PIXELS / BRACKET_DEPTH_RATIO;
+    return Math.max(halfLabel + BRACKET_LABEL_MARGIN_PIXELS, (reach + Math.sqrt(reach * reach + 4 * halfMark * halfMark)) / 2);
+  }
+  // The room upstream's type gives a node. Nodes are placed by it, so every one stands exactly where the latest version
+  // puts it, whatever size its words are drawn at here.
+  var placementExtentsByKey = {};
+  function placementExtentsOf(node, mark) {
+    var key = node.id + "|" + mark.when + "|" + mark.actor;
+    if (placementExtentsByKey[key]) return placementExtentsByKey[key];
+    var group = createSvgElement("g", {}, measureLayer);
+    var base = { "text-anchor": "middle", "font-family": FONT_FAMILY };
+    function widthOf(element) { return element.getComputedTextLength(); }
+    function addMark(baselineY) {
+      var markElement = addText(group, "", Object.assign({ x: 0, y: baselineY, "font-size": "11.5", "letter-spacing": "0.3" }, base));
+      var whenText = String(mark.when);
+      var yearMatches = whenText.match(/\d{4}/g);
+      var yearText = yearMatches ? yearMatches[yearMatches.length - 1] : "";
+      var yearIndex = yearText ? whenText.lastIndexOf(yearText) : whenText.length;
+      [whenText.slice(0, yearIndex), yearText, whenText.slice(yearIndex + yearText.length) + (mark.actor ? " · " : "")].forEach(function (piece) { createSvgElement("tspan", {}, markElement).textContent = piece; });
+      createSvgElement("tspan", { "font-weight": "600", "letter-spacing": "1" }, markElement).textContent = mark.actor || "";
+      return markElement;
+    }
+    var isTech = node.kind === "tech";
+    var isEnding = node.kind === "ending";
+    var isMilestone = node.category === "milestone";
+    var linePixels = isTech ? 18 : isEnding ? 21 : 19;
+    var style = isTech ? { "font-size": "16", "font-weight": "400", "letter-spacing": "0.8" } : isEnding ? { "font-size": "19", "font-weight": "600", "letter-spacing": "1" }
+      : isMilestone ? { "font-size": "15", "font-weight": "600", "letter-spacing": "2.2" } : { "font-size": "17", "font-weight": "600", "font-style": node.category === "forecast" ? "italic" : "normal" };
+    var lines = node.label.split("\n");
+    var widest = 0;
+    lines.forEach(function (lineText, lineIndex) {
+      widest = Math.max(widest, widthOf(addText(group, isMilestone ? lineText.toUpperCase() : lineText, Object.assign({ x: 0, y: lineIndex * linePixels }, base, style))));
+    });
+    var last = (lines.length - 1) * linePixels;
+    var extents;
+    if (isTech) {
+      var rimY = last + 6;
+      var halfMark = widthOf(addMark(rimY + 14)) / 2;
+      var halfWidth = Math.max(widest / 2 + 10, halfMark * 1.55 + 8);
+      extents = { left: -halfWidth, right: halfWidth, top: -15, bottom: rimY + Math.max(20, 16.5 / (1 - Math.pow(halfMark / halfWidth, 2))), inY: -16 };
+    } else if (isEnding) {
+      var finale = addText(group, node.finale, Object.assign({ x: 0, y: last + 19, "font-size": "12", "letter-spacing": "0.6" }, base));
+      var halfEnding = Math.max(widest, widthOf(finale), 120) / 2;
+      extents = { left: -halfEnding, right: halfEnding, top: -17, bottom: last + 46, inY: -18 };
+    } else {
+      var halfEvent = Math.max(widest, widthOf(addMark(last + 17))) / 2;
+      extents = { left: -halfEvent - 42, right: halfEvent, top: -15, bottom: last + 20, inY: -16 };
+    }
+    var textTop = Math.min.apply(null, Array.prototype.map.call(group.querySelectorAll("text"), function (textElement) { return textElement.getBBox().y; })) - 2;
+    extents.top = Math.min(extents.top, extents.inY, textTop - 3);
+    measureLayer.removeChild(group);
+    return (placementExtentsByKey[key] = extents);
   }
   // Draws one node with its mark into nodeLayer (its paper backing into backingLayer); returns the drawing and its extents.
   function buildNodeDrawing(node, mark, nodeLayer, backingLayer) {
@@ -450,36 +595,35 @@
     if (node.kind === "tech") {
       var widestLabel = 0;
       labelLines.forEach(function (lineText, lineIndex) {
-        var lineElement = addText(group, lineText, { x: 0, y: lineIndex * TECH_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "16", "font-weight": "400", "letter-spacing": "0.8", fill: INK_COLOR });
+        var lineElement = addText(group, lineText, { x: 0, y: lineIndex * TECH_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": TYPE.tech, "font-weight": "400", "letter-spacing": "0.8", fill: INK_COLOR });
         widestLabel = Math.max(widestLabel, lineElement.getComputedTextLength());
       });
       var lastBaseline = (labelLines.length - 1) * TECH_LINE_PIXELS;
       var rimY = lastBaseline + 6;
       var markElement = buildMarkText(group, rimY + 14, mark.when, mark.actor);
       var halfMark = markElement.getComputedTextLength() / 2;
-      var bowlHalfWidth = Math.max(widestLabel / 2 + 10, halfMark * 1.55 + 8);
-      var markRatio = halfMark / bowlHalfWidth;
-      var bowlDepth = Math.max(20, 16.5 / (1 - markRatio * markRatio));
+      var bowlHalfWidth = bracketHalfWidth(widestLabel / 2, halfMark);
+      var bowlDepth = BRACKET_DEPTH_RATIO * bowlHalfWidth;
       var bowl = createSvgElement("path", { d: "M" + (-bowlHalfWidth) + " " + rimY + " Q0 " + (rimY + 2 * bowlDepth) + " " + bowlHalfWidth + " " + rimY, fill: "none", stroke: INK_COLOR, "stroke-width": "1.5" });
       group.insertBefore(bowl, group.firstChild);
-      extents = { left: -bowlHalfWidth, right: bowlHalfWidth, top: -15, bottom: rimY + bowlDepth, inY: -16, outY: rimY + bowlDepth };
+      extents = { left: -bowlHalfWidth, right: bowlHalfWidth, top: -15, bottom: rimY + bowlDepth, inY: -16, outY: rimY + bowlDepth, labelHalfWidth: widestLabel / 2, labelMiddleY: lastBaseline / 2 - 4 };
     } else if (node.kind === "ending") {
       var widestEnding = 0;
       labelLines.forEach(function (lineText, lineIndex) {
-        var endingLine = addText(group, lineText, { x: 0, y: lineIndex * 21, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "19", "font-weight": "600", "letter-spacing": "1", fill: INK_COLOR });
+        var endingLine = addText(group, lineText, { x: 0, y: lineIndex * ENDING_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": TYPE.ending, "font-weight": "600", "letter-spacing": "1", fill: INK_COLOR });
         widestEnding = Math.max(widestEnding, endingLine.getComputedTextLength());
       });
-      var endingLast = (labelLines.length - 1) * 21;
-      var finaleElement = addText(group, node.finale, { x: 0, y: endingLast + 19, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "12", fill: RED_COLOR, "letter-spacing": "0.6" });
-      group.tallyElement = addText(group, "", { x: 0, y: endingLast + 40, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", fill: INK_COLOR, "letter-spacing": "1" });
+      var endingLast = (labelLines.length - 1) * ENDING_LINE_PIXELS;
+      var finaleElement = addText(group, node.finale, { x: 0, y: endingLast + 19, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": TYPE.finale, fill: RED_COLOR, "letter-spacing": "0.6" });
+      group.tallyElement = addText(group, "", { x: 0, y: endingLast + 40, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": TYPE.tally, "font-weight": "600", fill: INK_COLOR, "letter-spacing": "1" });
       var halfEnding = Math.max(widestEnding, finaleElement.getComputedTextLength(), 120) / 2;
       extents = { left: -halfEnding, right: halfEnding, top: -17, bottom: endingLast + 46, inY: -18, outY: endingLast + 46 };
     } else {
       var widestEvent = 0;
       labelLines.forEach(function (lineText, lineIndex) {
-        var eventStyle = { x: 0, y: lineIndex * EVENT_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "17", "font-weight": "600", fill: INK_COLOR };
+        var eventStyle = { x: 0, y: lineIndex * EVENT_LINE_PIXELS, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": TYPE.event, "font-weight": "600", fill: INK_COLOR };
         if (node.category === "forecast") eventStyle["font-style"] = "italic";
-        if (node.category === "milestone") { eventStyle["font-size"] = "15"; eventStyle["letter-spacing"] = "2.2"; eventStyle["font-weight"] = "600"; }
+        if (node.category === "milestone") { eventStyle["font-size"] = TYPE.milestone; eventStyle["letter-spacing"] = "2.2"; }
         var eventLine = addText(group, node.category === "milestone" ? lineText.toUpperCase() : lineText, eventStyle);
         widestEvent = Math.max(widestEvent, eventLine.getComputedTextLength());
       });
@@ -488,7 +632,7 @@
       var halfEvent = Math.max(widestEvent, eventMark.getComputedTextLength()) / 2;
       // The left side keeps room for the NEW tag, so it never runs into a neighbour.
       extents = { left: -halfEvent - 42, right: halfEvent, top: -15, bottom: eventLast + 20, inY: -16, outY: eventLast + 21 };
-      group.newTag = addText(group, "NEW", { x: -halfEvent - 8, y: 0, "text-anchor": "end", "font-family": FONT_FAMILY, "font-size": "11", "font-weight": "600", "letter-spacing": "1.5", fill: RED_COLOR });
+      group.newTag = addText(group, "NEW", { x: -halfEvent - 8, y: 0, "text-anchor": "end", "font-family": FONT_FAMILY, "font-size": TYPE.newTag, "font-weight": "600", "letter-spacing": "1.5", fill: RED_COLOR });
       group.newTag.style.display = "none";
     }
     // The extent of the words alone (arrows aim at it and route around it).
@@ -559,7 +703,7 @@
     return false;
   }
   function placeNode(record, placedBoxes, preferredX, preferredY, lowestYInOwnYear, highestYInOwnYear) {
-    var extents = record.extents;
+    var extents = placementExtentsOf(record.node, record.mark);
     var minimumX = FIELD_LEFT - extents.left;
     var maximumX = FIELD_RIGHT - extents.right;
     var startX = Math.min(Math.max(preferredX, minimumX), maximumX);
@@ -590,7 +734,41 @@
     }
     record.x = startX; record.y = preferredY;
     boxesOf(record);
-    placedBoxes.push(record.box);
+    placedBoxes.push({ left: startX + extents.left, right: startX + extents.right, top: preferredY + extents.top, bottom: preferredY + extents.bottom });
+  }
+
+  // Words drawn larger than upstream's can touch a neighbour's; the few that do step aside, by the least that clears them
+  // (a few pixels up or down where that is enough, else sideways).
+  var WORDS_OVERLAP_TOLERANCE_PIXELS = 3;
+  var ASIDE_LIMIT_PIXELS = 220;
+  function clearDrawnWords(movableRecords, fixedRecords) {
+    var allRecords = fixedRecords.concat(movableRecords);
+    function isTouching(record) {
+      return allRecords.some(function (other) {
+        if (other === record) return false;
+        return Math.min(record.textBox.right, other.textBox.right) - Math.max(record.textBox.left, other.textBox.left) > WORDS_OVERLAP_TOLERANCE_PIXELS
+          && Math.min(record.textBox.bottom, other.textBox.bottom) - Math.max(record.textBox.top, other.textBox.top) > WORDS_OVERLAP_TOLERANCE_PIXELS;
+      });
+    }
+    // The large ones first: they made the overlap.
+    function isLarge(record) { return record.node.category === "milestone" ? 0 : 1; }
+    movableRecords.slice().sort(function (first, second) { return isLarge(first) - isLarge(second); }).forEach(function (record) {
+      if (!isTouching(record)) return;
+      var homeX = record.x;
+      var homeY = record.y;
+      for (var distance = 2; distance <= ASIDE_LIMIT_PIXELS; distance += 2) {
+        var steps = distance <= 24 ? [[0, -distance], [0, distance], [-distance, 0], [distance, 0]] : [[-distance, 0], [distance, 0]];
+        for (var stepIndex = 0; stepIndex < steps.length; stepIndex++) {
+          record.x = homeX + steps[stepIndex][0];
+          record.y = homeY + steps[stepIndex][1];
+          boxesOf(record);
+          if (!isTouching(record)) return;
+        }
+      }
+      record.x = homeX;
+      record.y = homeY;
+      boxesOf(record);
+    });
   }
 
   // ── Routing: a chain of vertical-tangent splines through detour points beside any words in the way ──
@@ -603,20 +781,32 @@
   // among clean routes the one with fewer bends, a shorter length and its branch nearest the target wins. Long arrows
   // also try a staircase that steps down around each word in the way, drifting toward the target.
   var CORNER_RADIUS_PIXELS = 14;
-  var WORD_CLEARANCE_PIXELS = 5;
+  var WORD_CLEARANCE_PIXELS = 3;
   var LANE_STEP_PIXELS = 6;
   var MINIMUM_RUN_PIXELS = 12;
   var MINIMUM_DROP_PIXELS = 8;
-  var WORD_CROSSING_COST = 1000;
-  var SHARED_RUN_COST = 300;
-  var BEND_COST = 18;
+  var WORD_CROSSING_COST = 6000;
+  // Crossing another technology's bracket (its words aside).
+  var BRACKET_CROSSING_COST = 150;
+  var SHARED_RUN_COST = 1200;
+  var BEND_COST = 25;
+  // Arrowhead standard: every head lands after a straight run of at least this length, where there is room for it.
+  var LANDING_PIXELS = 20;
+  var CHANNEL_OFFSETS = [-340, -240, -170, -120, -85, -60, -36, 36, 60, 85, 120, 170, 240, 340];
+  // A step shorter than two corner radii has no room for its curves and reads as a kink.
+  var KINK_COST = 120;
+  var CROSSING_COST = 40;
+  // A run beside another (nearer than this, not on it) reads as a drawing error: arrows of one source share a lane or
+  // keep well apart.
+  var NEAR_MISS_PIXELS = 8;
+  var NEAR_MISS_COST = 30;
   var LENGTH_COST_PER_PIXEL = 0.02;
   var STAIRCASE_STEP_LIMIT = 16;
   // Branch lanes are tried near the source and near the target only (the long middle is left to the trunk).
   var LANE_REACH_PIXELS = 66;
   var SIDE_COLUMN_STEP_PIXELS = 12;
   // Arrows of the two kinds leave a source side by side, so a solid tech-tree trunk and a dotted one never coincide.
-  var TRUNK_OFFSET_BY_KIND = { lineage: -3, activates: 3 };
+  var TRUNK_OFFSET_BY_KIND = { lineage: -4, activates: 4 };
 
   function segmentCrossesBox(firstPoint, secondPoint, box) {
     var left = Math.min(firstPoint.x, secondPoint.x);
@@ -634,7 +824,7 @@
   // Runs already laid by other sources' arrows that a new segment would lie along. Placed runs are kept in buckets by
   // direction and position (RUN_BUCKET_PIXELS wide), so only runs on nearly the same line are compared.
   var RUN_BUCKET_PIXELS = 3;
-  function emptyPlacedRuns() { return { vertical: {}, horizontal: {} }; }
+  function emptyPlacedRuns() { return { vertical: {}, horizontal: {}, lanesBySource: {} }; }
   function sharedRunCount(firstPoint, secondPoint, placedRuns, sourceId) {
     var isVertical = Math.abs(firstPoint.x - secondPoint.x) < 0.5;
     var coordinate = isVertical ? firstPoint.x : firstPoint.y;
@@ -689,21 +879,99 @@
     }
     return true;
   }
-  function routeCost(points, obstacles, targetBox, placedRuns, sourceId, preferredLaneY) {
+  // Arrows of other sources a segment crosses, and runs it lies close beside without lying on them.
+  function meetingCost(firstPoint, secondPoint, placedRuns, sourceId) {
+    var isVertical = Math.abs(firstPoint.x - secondPoint.x) < 0.5;
+    var coordinate = isVertical ? firstPoint.x : firstPoint.y;
+    var low = isVertical ? Math.min(firstPoint.y, secondPoint.y) : Math.min(firstPoint.x, secondPoint.x);
+    var high = isVertical ? Math.max(firstPoint.y, secondPoint.y) : Math.max(firstPoint.x, secondPoint.x);
+    var cost = 0;
+    var acrossBuckets = isVertical ? placedRuns.horizontal : placedRuns.vertical;
+    var lastBucket = Math.floor(high / RUN_BUCKET_PIXELS);
+    var bucketIndex, bucket, runIndex, run;
+    for (bucketIndex = Math.ceil(low / RUN_BUCKET_PIXELS); bucketIndex <= lastBucket; bucketIndex++) {
+      bucket = acrossBuckets[bucketIndex];
+      if (!bucket) continue;
+      for (runIndex = 0; runIndex < bucket.length; runIndex++) {
+        run = bucket[runIndex];
+        if (run.sourceId !== sourceId && run.low + 1 < coordinate && coordinate < run.high - 1 && low + 1 < run.coordinate && run.coordinate < high - 1) cost += CROSSING_COST;
+      }
+    }
+    var besideBuckets = isVertical ? placedRuns.vertical : placedRuns.horizontal;
+    var reachBuckets = Math.ceil(NEAR_MISS_PIXELS / RUN_BUCKET_PIXELS);
+    var centreBucket = Math.round(coordinate / RUN_BUCKET_PIXELS);
+    for (bucketIndex = centreBucket - reachBuckets; bucketIndex <= centreBucket + reachBuckets; bucketIndex++) {
+      bucket = besideBuckets[bucketIndex];
+      if (!bucket) continue;
+      for (runIndex = 0; runIndex < bucket.length; runIndex++) {
+        run = bucket[runIndex];
+        var gap = Math.abs(run.coordinate - coordinate);
+        if (gap < 0.5 || gap >= NEAR_MISS_PIXELS || (run.sourceId !== sourceId && gap <= 3)) continue;
+        if (Math.min(high, run.high) - Math.max(low, run.low) > 6) cost += NEAR_MISS_COST;
+      }
+    }
+    return cost;
+  }
+  // What a route costs by its shape alone: its bends, its length, and steps or landings too short to draw well.
+  function shapeCostOf(points, preferredLaneY) {
     var cost = 0;
     var length = 0;
-    for (var segmentIndex = 0; segmentIndex < points.length - 1; segmentIndex++) {
-      var first = points[segmentIndex];
-      var second = points[segmentIndex + 1];
-      cost += WORD_CROSSING_COST * wordsCrossedBySegment(first, second, obstacles);
-      // The target's own words count too, except on the last run, which ends at them.
-      if (segmentIndex < points.length - 2 && segmentCrossesBox(first, second, targetBox)) cost += WORD_CROSSING_COST;
-      cost += SHARED_RUN_COST * sharedRunCount(first, second, placedRuns, sourceId);
-      length += Math.abs(second.x - first.x) + Math.abs(second.y - first.y);
+    var lastSegment = points.length - 2;
+    for (var segmentIndex = 0; segmentIndex <= lastSegment; segmentIndex++) {
+      var runLength = Math.abs(points[segmentIndex + 1].x - points[segmentIndex].x) + Math.abs(points[segmentIndex + 1].y - points[segmentIndex].y);
+      length += runLength;
+      if (segmentIndex > 0 && segmentIndex < lastSegment && runLength < 2 * CORNER_RADIUS_PIXELS) cost += KINK_COST;
+      if (segmentIndex === lastSegment && lastSegment > 0 && runLength < LANDING_PIXELS) cost += KINK_COST;
     }
     cost += BEND_COST * (points.length - 2) + LENGTH_COST_PER_PIXEL * length;
     if (preferredLaneY !== undefined && points.length > 3) cost += 0.3 * Math.abs(points[1].y - preferredLaneY);
     return cost;
+  }
+  function routeCost(points, obstacles, targetBox, placedRuns, sourceId, preferredLaneY, costLimit) {
+    var cost = shapeCostOf(points, preferredLaneY);
+    var lastSegment = points.length - 2;
+    var segmentIndex;
+    for (segmentIndex = 0; segmentIndex <= lastSegment && cost < costLimit; segmentIndex++) {
+      cost += WORD_CROSSING_COST * wordsCrossedBySegment(points[segmentIndex], points[segmentIndex + 1], obstacles);
+      if (obstacles.brackets) cost += BRACKET_CROSSING_COST * wordsCrossedBySegment(points[segmentIndex], points[segmentIndex + 1], obstacles.brackets);
+      // The target's own words count too, except on the last run, which ends at them.
+      if (segmentIndex < lastSegment && segmentCrossesBox(points[segmentIndex], points[segmentIndex + 1], targetBox)) cost += WORD_CROSSING_COST;
+    }
+    for (segmentIndex = 0; segmentIndex <= lastSegment && cost < costLimit; segmentIndex++) cost += SHARED_RUN_COST * sharedRunCount(points[segmentIndex], points[segmentIndex + 1], placedRuns, sourceId);
+    for (segmentIndex = 0; segmentIndex <= lastSegment && cost < costLimit; segmentIndex++) cost += meetingCost(points[segmentIndex], points[segmentIndex + 1], placedRuns, sourceId);
+    return cost;
+  }
+  // Steps too short to curve are straightened where the straighter line costs no more: a short sideways (or downward)
+  // step is taken out by moving one of the two runs it joins onto the other's line. The ends stay where they are.
+  function straightened(points, costOf, entry) {
+    var best = points;
+    var bestCost = costOf(points);
+    for (var improved = true; improved;) {
+      improved = false;
+      for (var index = 1; index + 2 < best.length && !improved; index++) {
+        var from = best[index];
+        var to = best[index + 1];
+        if (Math.abs(to.x - from.x) + Math.abs(to.y - from.y) >= 3 * CORNER_RADIUS_PIXELS) continue;
+        var axis = Math.abs(to.x - from.x) > Math.abs(to.y - from.y) ? "x" : "y";
+        for (var side = 0; side < 2 && !improved; side++) {
+          var moved = best.map(function (point) { return { x: point.x, y: point.y }; });
+          // The run before the step moves onto the run after it, or the other way round.
+          var keptValue = side ? from[axis] : to[axis];
+          var movedIndexes = side ? [index + 1, index + 2] : [index - 1, index];
+          if (movedIndexes.indexOf(0) >= 0 || movedIndexes.indexOf(best.length - 1) >= 0) continue;
+          movedIndexes.forEach(function (movedIndex) { moved[movedIndex][axis] = keptValue; });
+          moved = withoutRedundantPoints(moved);
+          if (!isAxisAligned(moved) || !routeIsUsable(moved, entry)) continue;
+          var cost = costOf(moved);
+          if (cost < bestCost) { best = moved; bestCost = cost; improved = true; }
+        }
+      }
+    }
+    return best;
+  }
+  function isAxisAligned(points) {
+    for (var index = 1; index < points.length; index++) if (Math.abs(points[index].x - points[index - 1].x) > 0.5 && Math.abs(points[index].y - points[index - 1].y) > 0.5) return false;
+    return true;
   }
   function rangeOfSteps(from, to, step) {
     var values = [];
@@ -782,20 +1050,39 @@
   // The best axis-aligned route from an exit below a source to an entry at the top or side of a target.
   function treeRoute(exitPoint, entry, obstacles, targetBox, placedRuns, sourceId) {
     var candidates = [];
+    var landing = Math.max(MINIMUM_RUN_PIXELS, Math.min(LANDING_PIXELS, (entry.y - exitPoint.y) / 2));
     var preferredLaneY;
     if (entry.side === "top") {
       preferredLaneY = entry.y - 22;
       // Straight down when the trunk already falls on the target.
       if (exitPoint.x >= targetBox.left + 4 && exitPoint.x <= targetBox.right - 4) candidates.push([exitPoint, { x: exitPoint.x, y: entry.y }]);
-      var nearSourceLanes = rangeOfSteps(exitPoint.y + MINIMUM_RUN_PIXELS, Math.min(exitPoint.y + LANE_REACH_PIXELS, entry.y - MINIMUM_RUN_PIXELS), LANE_STEP_PIXELS);
-      var nearTargetLanes = rangeOfSteps(Math.max(entry.y - LANE_REACH_PIXELS, exitPoint.y + LANE_REACH_PIXELS + LANE_STEP_PIXELS), entry.y - MINIMUM_RUN_PIXELS, LANE_STEP_PIXELS);
-      nearSourceLanes.concat(nearTargetLanes).forEach(function (laneY) {
+      var nearSourceLanes = rangeOfSteps(exitPoint.y + MINIMUM_DROP_PIXELS, Math.min(exitPoint.y + LANE_REACH_PIXELS, entry.y - landing), LANE_STEP_PIXELS);
+      var nearTargetLanes = rangeOfSteps(Math.max(entry.y - LANE_REACH_PIXELS, exitPoint.y + LANE_REACH_PIXELS + LANE_STEP_PIXELS), entry.y - landing, LANE_STEP_PIXELS);
+      // The lanes this source's other arrows already run in: sharing one makes a single branching line of them.
+      var ownLanes = (placedRuns.lanesBySource[sourceId] || []).filter(function (laneY) { return laneY >= exitPoint.y + MINIMUM_DROP_PIXELS && laneY <= entry.y - landing; });
+      nearSourceLanes.concat(nearTargetLanes, ownLanes).forEach(function (laneY) {
         candidates.push([exitPoint, { x: exitPoint.x, y: laneY }, { x: entry.x, y: laneY }, { x: entry.x, y: entry.y }]);
       });
+      // Long arrows may also cross in any lane between, or travel down a free column beside either end.
+      if (entry.y - exitPoint.y > 4 * LANE_REACH_PIXELS / 2) {
+        rangeOfSteps(exitPoint.y + LANE_REACH_PIXELS + 24, entry.y - LANE_REACH_PIXELS - 24, Math.max(24, (entry.y - exitPoint.y) / 40)).forEach(function (laneY) {
+          candidates.push([exitPoint, { x: exitPoint.x, y: laneY }, { x: entry.x, y: laneY }, { x: entry.x, y: entry.y }]);
+        });
+        [26, 44, 62].forEach(function (leaving) {
+          [26, 44, 62].forEach(function (arriving) {
+            CHANNEL_OFFSETS.forEach(function (offset) {
+              [entry.x + offset, exitPoint.x + offset].forEach(function (channelX) {
+                if (channelX < 40 || channelX > WORLD_WIDTH - 40) return;
+                candidates.push([exitPoint, { x: exitPoint.x, y: exitPoint.y + leaving }, { x: channelX, y: exitPoint.y + leaving }, { x: channelX, y: entry.y - arriving }, { x: entry.x, y: entry.y - arriving }, { x: entry.x, y: entry.y }]);
+              });
+            });
+          });
+        });
+      }
       // Threaded routes: down to a lane, across between the rows, and down into the target.
       if (entry.y - exitPoint.y >= 2 * MINIMUM_RUN_PIXELS) {
-        var threadMinimumY = exitPoint.y + MINIMUM_RUN_PIXELS;
-        var threadMaximumY = entry.y - MINIMUM_RUN_PIXELS;
+        var threadMinimumY = exitPoint.y + MINIMUM_DROP_PIXELS;
+        var threadMaximumY = entry.y - landing;
         [threadMinimumY, threadMinimumY + 18, (threadMinimumY + threadMaximumY) / 2, threadMaximumY - 24, threadMaximumY].forEach(function (startLaneY) {
           if (startLaneY < threadMinimumY || startLaneY > threadMaximumY) return;
           var walked = walkAcross({ x: exitPoint.x, y: startLaneY }, entry.x, threadMinimumY, threadMaximumY, obstacles);
@@ -807,12 +1094,12 @@
       // Stepped routes: down around the words to a depth near the target, drifting toward the target's column or
       // keeping near the source's, then into the target along the best free lane below that depth.
       if (entry.y - exitPoint.y >= 2 * MINIMUM_RUN_PIXELS) {
-        [entry.y - LANE_REACH_PIXELS, entry.y - 36, entry.y - MINIMUM_RUN_PIXELS].forEach(function (depthY) {
+        [entry.y - LANE_REACH_PIXELS, entry.y - 36, entry.y - landing].forEach(function (depthY) {
           if (depthY <= exitPoint.y + MINIMUM_DROP_PIXELS) return;
           [entry.x, exitPoint.x].forEach(function (driftX) {
             var staircase = staircaseDown(exitPoint, depthY, driftX, obstacles);
             var end = staircase[staircase.length - 1];
-            rangeOfSteps(end.y, entry.y - MINIMUM_RUN_PIXELS, LANE_STEP_PIXELS).forEach(function (finalLaneY) {
+            rangeOfSteps(end.y, entry.y - landing, LANE_STEP_PIXELS).forEach(function (finalLaneY) {
               candidates.push(staircase.concat([{ x: end.x, y: finalLaneY }, { x: entry.x, y: finalLaneY }, { x: entry.x, y: entry.y }]));
             });
           });
@@ -821,7 +1108,7 @@
     } else {
       // Into the side: down to a lane, across to a column just outside the target's words, to their middle, and in.
       var outward = entry.side === "left" ? -1 : 1;
-      var columns = rangeOfSteps(14, 110, SIDE_COLUMN_STEP_PIXELS).map(function (distance) { return entry.x + outward * distance; });
+      var columns = rangeOfSteps(entry.outside, entry.outside + 96, SIDE_COLUMN_STEP_PIXELS).map(function (distance) { return entry.x + outward * distance; });
       var lanes = rangeOfSteps(Math.max(exitPoint.y + MINIMUM_DROP_PIXELS, entry.y - LANE_REACH_PIXELS), Math.max(exitPoint.y + MINIMUM_DROP_PIXELS, entry.y) + LANE_REACH_PIXELS, LANE_STEP_PIXELS);
       if ((outward < 0 ? exitPoint.x < entry.x : exitPoint.x > entry.x) && entry.y > exitPoint.y + MINIMUM_DROP_PIXELS) {
         candidates.push([exitPoint, { x: exitPoint.x, y: entry.y }, { x: entry.x, y: entry.y }]);
@@ -832,21 +1119,26 @@
         });
       });
       if (entry.y - exitPoint.y >= 2 * MINIMUM_RUN_PIXELS) {
-        var outsideX = entry.x + outward * 18;
+        var outsideX = entry.x + outward * (entry.outside + 4);
         var staircase = staircaseDown(exitPoint, entry.y - 18, outsideX, obstacles);
         var end = staircase[staircase.length - 1];
         candidates.push(staircase.concat([{ x: outsideX, y: end.y }, { x: outsideX, y: entry.y }, { x: entry.x, y: entry.y }]));
       }
     }
-    var best = null;
-    var bestCost = Infinity;
+    // The plainest first: once a clean plain route is found, the rest cannot beat it and are not scored.
+    var usable = [];
     candidates.forEach(function (rawPoints) {
       var points = withoutRedundantPoints(rawPoints);
-      if (!routeIsUsable(points, entry)) return;
-      var cost = routeCost(points, obstacles, targetBox, placedRuns, sourceId, preferredLaneY);
-      if (cost < bestCost) { bestCost = cost; best = points; }
+      if (routeIsUsable(points, entry)) usable.push({ points: points, shapeCost: shapeCostOf(points, preferredLaneY) });
     });
-    return best;
+    usable.sort(function (first, second) { return first.shapeCost - second.shapeCost; });
+    var best = null;
+    var bestCost = Infinity;
+    for (var usableIndex = 0; usableIndex < usable.length && usable[usableIndex].shapeCost < bestCost; usableIndex++) {
+      var cost = routeCost(usable[usableIndex].points, obstacles, targetBox, placedRuns, sourceId, preferredLaneY, bestCost);
+      if (cost < bestCost) { bestCost = cost; best = usable[usableIndex].points; }
+    }
+    return best && straightened(best, function (points) { return routeCost(points, obstacles, targetBox, placedRuns, sourceId, preferredLaneY, Infinity); }, entry);
   }
   // SVG path data for an axis-aligned polyline with rounded corners; the last run is straight, so the head lines up.
   function roundedPathData(points) {
@@ -869,7 +1161,7 @@
     pathData += " L" + last.x.toFixed(1) + " " + last.y.toFixed(1);
     return pathData;
   }
-  function recordRuns(points, placedRuns, sourceId) {
+  function recordRuns(points, placedRuns, sourceId, edgeId) {
     for (var segmentIndex = 0; segmentIndex < points.length - 1; segmentIndex++) {
       var first = points[segmentIndex];
       var second = points[segmentIndex + 1];
@@ -877,30 +1169,51 @@
       var coordinate = isVertical ? first.x : first.y;
       var buckets = isVertical ? placedRuns.vertical : placedRuns.horizontal;
       var bucketIndex = Math.round(coordinate / RUN_BUCKET_PIXELS);
+      if (!isVertical) (placedRuns.lanesBySource[sourceId] = placedRuns.lanesBySource[sourceId] || []).push(coordinate);
       (buckets[bucketIndex] = buckets[bucketIndex] || []).push({
-        sourceId: sourceId, coordinate: coordinate,
+        sourceId: sourceId, edgeId: edgeId, coordinate: coordinate,
         low: isVertical ? Math.min(first.y, second.y) : Math.min(first.x, second.x),
         high: isVertical ? Math.max(first.y, second.y) : Math.max(first.x, second.x),
       });
     }
   }
-  // Routes a set of edges between placed records: one trunk per source and kind, spread entry ports per target.
-  // A target is entered at its top when it lies below the source's exit, or from the near side of its words when not
-  // (or when no route into the top works).
+  function eraseRuns(points, placedRuns, edgeId, sourceId) {
+    for (var segmentIndex = 0; segmentIndex < points.length - 1; segmentIndex++) {
+      var isVertical = Math.abs(points[segmentIndex].x - points[segmentIndex + 1].x) < 0.5;
+      var coordinate = isVertical ? points[segmentIndex].x : points[segmentIndex].y;
+      var buckets = isVertical ? placedRuns.vertical : placedRuns.horizontal;
+      var bucketIndex = Math.round(coordinate / RUN_BUCKET_PIXELS);
+      if (buckets[bucketIndex]) buckets[bucketIndex] = buckets[bucketIndex].filter(function (run) { return run.edgeId !== edgeId; });
+      var lanes = placedRuns.lanesBySource[sourceId];
+      if (!isVertical && lanes && lanes.indexOf(coordinate) >= 0) lanes.splice(lanes.indexOf(coordinate), 1);
+    }
+  }
+  // Routes a set of edges between placed records. Every arrow leaves the foot of its source at the centre (the two kinds
+  // side by side) and enters its target at the centre of the top, through evenly spaced ports, or from the near side of
+  // its words when the target sits level with its source (or when no route into the top works). All are routed once in
+  // order down the sheet, then each again with the others in place, so early arrows can give way to later ones.
+  var PORT_SPACING_PIXELS = 12;
+  var routingPasses = 4;
   function routeEdges(edgeList, recordOf, obstacleRecords) {
     var incomingByTarget = {};
-    edgeList.forEach(function (edge) { (incomingByTarget[edge.to] = incomingByTarget[edge.to] || []).push(edge); });
+    var kindsBySource = {};
+    edgeList.forEach(function (edge) {
+      (incomingByTarget[edge.to] = incomingByTarget[edge.to] || []).push(edge);
+      (kindsBySource[edge.from] = kindsBySource[edge.from] || {})[edge.kind] = true;
+    });
     var placedRuns = emptyPlacedRuns();
-    var routed = [];
+    var jobs = [];
     var orderedTargets = Object.keys(incomingByTarget).sort(function (firstId, secondId) { return recordOf(firstId).y - recordOf(secondId).y; });
     orderedTargets.forEach(function (targetId) {
       var targetRecord = recordOf(targetId);
       var targetTextBox = targetRecord.textBox;
       var edgesIn = incomingByTarget[targetId].slice().sort(function (first, second) { return recordOf(first.from).x - recordOf(second.from).x; });
-      var portSpacing = Math.min(14, (targetRecord.box.right - targetRecord.box.left) / (edgesIn.length + 1));
+      var portSpacing = Math.min(PORT_SPACING_PIXELS, (targetTextBox.right - targetTextBox.left) / (edgesIn.length + 1));
       edgesIn.forEach(function (edge, portIndex) {
         var sourceRecord = recordOf(edge.from);
-        var exitPoint = { x: sourceRecord.x + (TRUNK_OFFSET_BY_KIND[edge.kind] || 0), y: sourceRecord.y + sourceRecord.extents.outY };
+        // A source with arrows of one kind only sends them from its exact centre.
+        var trunkOffset = Object.keys(kindsBySource[edge.from]).length > 1 ? TRUNK_OFFSET_BY_KIND[edge.kind] || 0 : 0;
+        var exitPoint = { x: sourceRecord.x + trunkOffset, y: sourceRecord.y + sourceRecord.extents.outY };
         var portX = targetRecord.x + (portIndex - (edgesIn.length - 1) / 2) * portSpacing;
         // A trunk that falls on the target's words enters where it falls.
         if (exitPoint.x >= targetTextBox.left + 4 && exitPoint.x <= targetTextBox.right - 4) portX = exitPoint.x;
@@ -910,34 +1223,54 @@
           side: entersFromLeft ? "left" : "right",
           x: entersFromLeft ? targetTextBox.left - 4 : targetTextBox.right + 4,
           y: (targetTextBox.top + targetTextBox.bottom) / 2 + (portIndex - (edgesIn.length - 1) / 2) * 5,
+          outside: 14,
         };
+        if (targetRecord.node.kind === "tech") {
+          // Level with the label, coming in over the bracket's tip: the arrow never cuts the bracket.
+          sideEntry.x = targetRecord.x + (entersFromLeft ? -1 : 1) * (targetRecord.extents.labelHalfWidth + 5);
+          sideEntry.y = targetRecord.y + targetRecord.extents.labelMiddleY + (portIndex - (edgesIn.length - 1) / 2) * 5;
+          sideEntry.outside = Math.max(14, targetRecord.extents.right - targetRecord.extents.labelHalfWidth + 6);
+        }
         var corridorLeft = Math.min(exitPoint.x, topEntry.x, sideEntry.x) - 380;
         var corridorRight = Math.max(exitPoint.x, topEntry.x, sideEntry.x) + 380;
         var corridorTop = Math.min(exitPoint.y, topEntry.y, sideEntry.y) - 20;
         var corridorBottom = Math.max(exitPoint.y, topEntry.y, sideEntry.y) + 80;
         var obstacles = [];
+        obstacles.brackets = [];
         obstacleRecords.forEach(function (record) {
           if (record === sourceRecord || record === targetRecord || !record.textBox) return;
           var box = record.textBox;
           if (box.right < corridorLeft || box.left > corridorRight || box.bottom < corridorTop || box.top > corridorBottom) return;
           obstacles.push(box);
+          if (record.node.kind === "tech") obstacles.brackets.push({ left: record.x + record.extents.left, right: record.x + record.extents.right, top: record.y + record.extents.outY - 0.6 * BRACKET_DEPTH_RATIO * record.extents.right, bottom: record.y + record.extents.outY });
         });
-        var points = null;
-        var topCost = Infinity;
-        if (topEntry.y - exitPoint.y >= MINIMUM_DROP_PIXELS) {
-          points = treeRoute(exitPoint, topEntry, obstacles, targetTextBox, placedRuns, edge.from);
-          if (points) topCost = routeCost(points, obstacles, targetTextBox, placedRuns, edge.from);
-        }
-        if (topCost >= WORD_CROSSING_COST) {
-          var sidePoints = treeRoute(exitPoint, sideEntry, obstacles, targetTextBox, placedRuns, edge.from);
-          if (sidePoints && routeCost(sidePoints, obstacles, targetTextBox, placedRuns, edge.from) < topCost) points = sidePoints;
-        }
-        if (!points) points = [exitPoint, { x: exitPoint.x, y: topEntry.y }, { x: topEntry.x, y: topEntry.y }];
-        recordRuns(points, placedRuns, edge.from);
-        routed.push({ id: edge.id, from: edge.from, to: edge.to, kind: edge.kind, pathData: roundedPathData(points), points: points });
+        jobs.push({ edge: edge, exitPoint: exitPoint, topEntry: topEntry, sideEntry: sideEntry, obstacles: obstacles, targetTextBox: targetTextBox, points: null });
       });
     });
-    return routed;
+    function routeOf(job) {
+      var points = null;
+      var topCost = Infinity;
+      function costOf(route) { return routeCost(route, job.obstacles, job.targetTextBox, placedRuns, job.edge.from, undefined, Infinity); }
+      if (job.topEntry.y - job.exitPoint.y >= MINIMUM_DROP_PIXELS) {
+        points = treeRoute(job.exitPoint, job.topEntry, job.obstacles, job.targetTextBox, placedRuns, job.edge.from);
+        if (points) topCost = costOf(points);
+      }
+      if (topCost >= WORD_CROSSING_COST) {
+        var sidePoints = treeRoute(job.exitPoint, job.sideEntry, job.obstacles, job.targetTextBox, placedRuns, job.edge.from);
+        if (sidePoints && costOf(sidePoints) < topCost) points = sidePoints;
+      }
+      return points || [job.exitPoint, { x: job.exitPoint.x, y: job.topEntry.y }, { x: job.topEntry.x, y: job.topEntry.y }];
+    }
+    for (var pass = 0; pass < routingPasses; pass++) {
+      jobs.forEach(function (job) {
+        if (job.points) eraseRuns(job.points, placedRuns, job.edge.id, job.edge.from);
+        job.points = routeOf(job);
+        recordRuns(job.points, placedRuns, job.edge.from, job.edge.id);
+      });
+    }
+    return jobs.map(function (job) {
+      return { id: job.edge.id, from: job.edge.from, to: job.edge.to, kind: job.edge.kind, pathData: roundedPathData(job.points), points: job.points };
+    });
   }
 
   // ── Freestyle arrows, for the cover only ─────────────────────────────────
@@ -1198,7 +1531,8 @@
       liveRecords[nodeId].x = earlierRecord.x;
       liveRecords[nodeId].y = earlierRecord.y;
       boxesOf(liveRecords[nodeId]);
-      placedBoxes.push(liveRecords[nodeId].box);
+      var pinnedExtents = placementExtentsOf(liveRecords[nodeId].node, liveRecords[nodeId].mark);
+      placedBoxes.push({ left: earlierRecord.x + pinnedExtents.left, right: earlierRecord.x + pinnedExtents.right, top: earlierRecord.y + pinnedExtents.top, bottom: earlierRecord.y + pinnedExtents.bottom });
       isPinned[nodeId] = true;
     });
     // Events exactly at their year (they move sideways, never up or down, to make room).
@@ -1243,6 +1577,7 @@
       var preferredX = targetXs.length ? targetXs.reduce(function (sum, value) { return sum + value; }, 0) / targetXs.length : embeddedX(unionNode(techId));
       placeNode(liveRecords[techId], placedBoxes, preferredX, preferredY[techId], heldAtStart(techId) ? undefined : lowestYInYearOf(liveRecords[techId].mark.year), heldAtStart(techId) ? undefined : highestYInYearOf(liveRecords[techId].mark.year));
     });
+    clearDrawnWords(Object.keys(liveRecords).filter(function (nodeId) { return !isPinned[nodeId]; }).map(function (nodeId) { return liveRecords[nodeId]; }), staticNodes());
     var obstacleRecords = staticNodes().concat(Object.keys(liveRecords).map(function (nodeId) { return liveRecords[nodeId]; }));
     var routed = routeEdges(historyEdges, recordOf, obstacleRecords);
     return { records: liveRecords, edges: routed };
@@ -1257,6 +1592,8 @@
 
   // Views of the whole sheet show it edge to edge with a margin, so the year labels on both sides are never cut.
   var WHOLE_WIDTH_VIEW_PIXELS = WORLD_WIDTH + 100;
+  var NARROW_SCREEN_MAXIMUM_PIXELS = 760;
+  var NARROW_SCREEN_VIEW_WIDTH_SHARE = 0.5;
   function cameraOn(focusX, focusY, relatedRecords, minimumWidth) {
     var halfWidthNeeded = 0;
     var halfHeightNeeded = 0;
@@ -1268,6 +1605,9 @@
     });
     var width = Math.max(minimumWidth, 2 * halfWidthNeeded + 220, (2 * halfHeightNeeded + 200) / stageAspect);
     width = Math.min(width, minimumWidth > 2000 ? Math.max(3300, minimumWidth) : 1800);
+    // On a phone the same stretch of the sheet would be drawn too small to read: a close view (not one of the whole
+    // sheet) shows a narrower stretch there, so what it looks at is drawn larger.
+    if (minimumWidth <= 2000 && stageElement.clientWidth <= NARROW_SCREEN_MAXIMUM_PIXELS) width *= NARROW_SCREEN_VIEW_WIDTH_SHARE;
     return { x: focusX - width / 2, y: focusY - width * stageAspect / 2, width: width, height: width * stageAspect };
   }
 
@@ -1484,13 +1824,18 @@
       // The first history plays in full; the second only its turning points, faster; the rest as broad sweeps.
       // In the Interventions mode the one history is the viewer's, played in full at a brisker pace.
       history.tier = interventionMode ? "intervention" : iterationIndex === 0 ? "full" : iterationIndex === 1 ? "turning-points" : "broad";
-      var historyTitle = interventionMode ? intervention.role.roleName + "'s history" : "History " + (iterationIndex + 1);
+      var historyTitle = interventionMode ? "Your history" : "History " + (iterationIndex + 1);
       if (interventionMode) {
-        history.steps[0].caption = {
+        history.steps[0].caption = intervention.role.isIndividual ? {
+          kicker: "Interventions · Individual",
+          headline: "One person's century",
+          body: "From the winter of " + FUTURE_START_YEAR + " the game's engine plays every state, company and movement. At " + interventionData.turningPointYears.join(", ") + " you are asked to vote.",
+          meta: "One vote among billions.",
+        } : {
           kicker: "Interventions · " + intervention.role.roleName,
           headline: "Your role: " + intervention.role.roleName,
           body: "From the winter of " + FUTURE_START_YEAR + " the game's engine plays every actor, yours included. At " + interventionData.turningPointYears.join(", ") + " you choose what your role puts first.",
-          meta: "At each turning point you choose among actions the game offers your role at that moment.",
+          meta: intervention.pursuedEnding ? "You pursue " + titleCase(story.endings[intervention.pursuedEnding].label) + "." : "At each turning point you choose among actions the game offers your role at that moment.",
         };
       }
       if (history.tier === "broad") {
@@ -1503,9 +1848,15 @@
       }
       if (history.tier === "turning-points") {
         history.steps[0].caption.headline = "Faster: only the turning points";
-        history.steps[0].caption.body = "This future plays faster and shows only its turning points: world milestones, events felt by the whole world, changes of regime, where it parts from the last history, and its ending, each with the technology behind it.";
+        history.steps[0].caption.body = "This future plays faster and shows only its turning points: world milestones, events felt by the whole world, changes of regime, where it parts from the last history, the signs of its ending, and the ending itself, each with the technology behind it.";
       }
       var previousEventIdsForTurningPoints = previous ? previous.eventIds : [];
+      // The signs of this history's ending: its listed events, the listed technologies, and whatever technology the ending itself comes from.
+      var endingSignEventIds = ENDING_SIGN_EVENT_IDS[iteration.ending] || [];
+      var endingSignTechnologyIds = (ENDING_SIGN_TECHNOLOGY_IDS[iteration.ending] || []).slice();
+      iteration.steps.forEach(function (step) {
+        if (step.kind === "ending") (step.edges || []).forEach(function (edgeId) { endingSignTechnologyIds.push(edgeId.split(">")[0]); });
+      });
       var sharedSoFar = true;
       iteration.steps.forEach(function (step) {
         // Every event counts for the comparison with the next history, shown or not.
@@ -1514,7 +1865,8 @@
           var stepNode = unionNode(step.nodeId);
           var isFirstNewEvent = step.kind === "event" && sharedSoFar && previousEventIdsForTurningPoints.indexOf(baseId(step.nodeId)) < 0;
           if (isFirstNewEvent) sharedSoFar = false;
-          var isTurningPoint = step.kind === "ending" || isFirstNewEvent || (step.kind === "event" && stepNode && (stepNode.category === "milestone" || stepNode.category === "politics" || (stepNode.category === "game" && step.place === "the world")));
+          var isEndingSign = step.kind === "event" ? endingSignEventIds.indexOf(baseId(step.nodeId)) >= 0 : step.kind === "tech" && endingSignTechnologyIds.indexOf(baseId(step.nodeId)) >= 0;
+          var isTurningPoint = step.kind === "ending" || isFirstNewEvent || isEndingSign || (step.kind === "event" && stepNode && (stepNode.category === "milestone" || stepNode.category === "politics" || (stepNode.category === "game" && step.place === "the world")));
           if (!isTurningPoint) return;
         }
         var stepLength = history.tier === "turning-points"
@@ -1566,7 +1918,8 @@
             kicker: seasonYearText(step.year) + " · The end of " + (interventionMode ? historyTitle : "history " + (iterationIndex + 1)),
             headline: titleCase(endingTextsFor(iteration).label),
             body: endingTextsFor(iteration).text,
-            meta: previous ? addedCount + " new events since the last history" + (goneNames.length ? "; gone: " + goneNames.join(", ") : "") + ". Ending: " + titleCase(story.endings[previous.iteration.ending].label) + " → " + titleCase(story.endings[iteration.ending].label) + ". Your finale: " + record.node.finale + "." : "Your finale: " + record.node.finale + ".",
+            // How the ending came about (the technologies behind it and the state of the world), then the comparison.
+            meta: (step.activation ? step.activation + " " : "") + (previous ? addedCount + " new events since the last history" + (goneNames.length ? "; gone: " + goneNames.join(", ") : "") + ". Ending: " + titleCase(story.endings[previous.iteration.ending].label) + " → " + titleCase(story.endings[iteration.ending].label) + ". Your finale: " + record.node.finale + "." : "Your finale: " + record.node.finale + "."),
           };
         }
         history.steps.push({
@@ -1590,6 +1943,8 @@
   // A history is laid out when it is first needed (and in the background); then its cameras, cue pitches and trace exist.
   function ensureLayout(history) {
     if (history.layout) return history;
+    // The landscape shows only the other histories' traces: their arrows are routed once, so laying them out stays quick.
+    routingPasses = actsEnabled && !interventionMode && history.index >= TOLD_HISTORIES ? 1 : 3;
     var layout = layoutHistory(history.iteration, interventionMode ? interventionPinnedRecords : null);
     history.layout = layout;
     function recordOf(nodeId) { return staticRecords[nodeId] || layout.records[nodeId]; }
@@ -1616,7 +1971,8 @@
     while (backgroundLayoutIndex < histories.length && performance.now() < deadline) ensureLayout(histories[backgroundLayoutIndex++]);
     if (backgroundLayoutIndex < histories.length) setTimeout(layOutInBackground, 0);
     lastTraceCount = -1;
-    if (totalBeats && !isPlaying) render(currentBeat);
+    // Not while the Interventions wait for a role: there is no history of the viewer's to draw yet.
+    if (totalBeats && !isPlaying && !(interventionMode && !intervention)) render(currentBeat);
   }
 
   // Each history's path, once it is over, stays as a faint trace: its arrows and a dot where each event fell.
@@ -1825,6 +2181,27 @@
   var cursorLine = document.getElementById("cursor-line");
   // The year stamp: a fixed element at the right side of the screen, beside where the cursor line settles.
   var yearStamp = document.getElementById("year-stamp");
+  // The viewer's year and month of birth, if given: kept in this page only, never stored or sent.
+  var viewerBirth = null;
+  var ageStamp = document.getElementById("age-stamp");
+  var EARLIEST_BIRTH_YEAR = 1920;
+  // A year of the future carries its season (2031.25 is spring); a year of the past is whole, and counts to its end.
+  function viewerAgeIn(year) {
+    if (year < FUTURE_START_YEAR) return Math.floor(year) - viewerBirth.year;
+    return Math.floor(year - viewerBirth.year - (viewerBirth.month - 1) / 12 + 1e-6);
+  }
+  function ageTextIn(year) {
+    if (!viewerBirth || year === null) return "";
+    if (Math.floor(year) === viewerBirth.year && year < FUTURE_START_YEAR) return "You are born";
+    var age = viewerAgeIn(year);
+    if (age < 0) return "Before you were born";
+    return (age >= 100 ? "You would be " : "You are ") + age;
+  }
+  function setYearStamp(stampText, year) {
+    if (yearStamp.textContent !== stampText) yearStamp.textContent = stampText;
+    var ageText = stampText ? ageTextIn(year) : "";
+    if (ageStamp.textContent !== ageText) ageStamp.textContent = ageText;
+  }
   var lastCaptionKey = null;
   var lastTraceCount = -1;
   // QA: ?view=x,y,width fixes the overview camera on one region of the sheet.
@@ -1854,10 +2231,24 @@
     var width = Math.max(WORLD_WIDTH + 200, (WORLD_HEIGHT - headerTopPixels + 200) / stageAspect);
     return { x: WORLD_WIDTH / 2 - width / 2, y: headerTopPixels - 60, width: width, height: width * stageAspect };
   }
+  // The floating panels' red lines are capitalized, not set in capitals; the data's all-capitals names are eased to match.
+  var LABEL_CAPITALS = /^(AI|AGI|DR|EU|IBM|TSMC|UC|UK|US|USA|UAE|IMF|MIT|SMIC|BYD|ARM|BHP|ASML|LG|SK|UN|IEA|LLM|II|III|RLHF)$/;
+  var LABEL_SPELLINGS = { OPENAI: "OpenAI", DEEPMIND: "DeepMind", TIKTOK: "TikTok", SPACEX: "SpaceX", XAI: "xAI", AUTOGPT: "AutoGPT", FLYWIRE: "FlyWire", MCKINSEY: "McKinsey", DEEPSEEK: "DeepSeek" };
+  function capitalizedLabel(text) {
+    return String(text || "").split(/([\s,]+)/).map(function (word) {
+      if (LABEL_CAPITALS.test(word)) return word;
+      if (LABEL_SPELLINGS[word.toUpperCase()]) return LABEL_SPELLINGS[word.toUpperCase()];
+      var base = word.length > 1 && word === word.toUpperCase() ? word.toLowerCase() : word;
+      return base.replace(/(^|[-(/.])[a-zà-ÿ]/g, function (letter) { return letter.toUpperCase(); });
+    }).join("");
+  }
+  function capitalizedName(text) {
+    return capitalizedLabel(text).replace(/ (Of|The|And)(?= )/g, function (word) { return word.toLowerCase(); });
+  }
   function setCaption(key, caption) {
     if (key === lastCaptionKey) return;
     lastCaptionKey = key;
-    document.getElementById("caption-kicker").textContent = caption.kicker;
+    document.getElementById("caption-kicker").textContent = capitalizedLabel(caption.kicker);
     document.getElementById("caption-headline").textContent = caption.headline;
     document.getElementById("caption-body").textContent = caption.body;
     document.getElementById("caption-meta").textContent = caption.meta;
@@ -2089,13 +2480,102 @@
     group.backing.setAttribute("opacity", opacity.toFixed(3));
   }
 
+  // The node being told (or inquired), shared by the full loop and the four acts.
+  function renderTelling(telling) {
+    var step = telling.step;
+    var history = telling.history;
+    var historyIndex = telling.historyIndex;
+    var isPrologue = telling.isPrologue;
+    var localBeat = telling.localBeat;
+    var windowAspect = telling.windowAspect;
+    var cameraTravelFraction = telling.cameraTravelFraction;
+    var toldAppearAt = telling.toldAppearAt;
+    // The node being told and its direct upstreams in black lettering; the upstreams a step further back fully visible.
+    var nowHighlighted = [];
+    var inquiredRecord = inquiredRecordNow(historyIndex);
+    var isTellingNode = !inquiredRecord && !overviewMode && step && (step.kind === "tech" || step.kind === "event" || step.kind === "ending");
+    if (isTellingNode) {
+      var toldRecord = staticRecords[step.nodeId] || (history && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[step.nodeId]);
+      if (toldRecord && (toldAppearAt === undefined || localBeat >= toldAppearAt)) {
+        setGroupHighlight(toldRecord.group, true);
+        nowHighlighted.push(toldRecord.group);
+      }
+    }
+    var tellsNode = !inquiredRecord && !overviewMode && step && (step.kind === "tech" || step.kind === "event" || step.kind === "ending") && step.relatedIds && step.relatedIds.length;
+    if (tellsNode) {
+      var upstreamDepths = upstreamDepthsOf(step, isPrologue ? prologueParentIdsById : parentIdsOfHistory(history));
+      var standInFadeIn = Math.min(1, Math.max(0, (localBeat - step.start) / 0.35));
+      Object.keys(upstreamDepths).forEach(function (nodeId) {
+        var upstreamRecord = staticRecords[nodeId] || (history && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[nodeId]);
+        if (!upstreamRecord) return;
+        var depth = upstreamDepths[nodeId];
+        var minimumOpacity = depth === 1 ? 1 : 0.9;
+        if (Number(upstreamRecord.group.getAttribute("opacity") || 0) < minimumOpacity || upstreamRecord.group.style.display === "none") setGroupOpacity(upstreamRecord.group, minimumOpacity);
+        // A direct upstream turns black; outside the view the camera settles on it gets a stand-in at the top of its arrow.
+        if (depth !== 1) return;
+        setGroupHighlight(upstreamRecord.group, true);
+        nowHighlighted.push(upstreamRecord.group);
+        var settledView = { x: step.camera.x, width: step.camera.width, height: step.camera.width * windowAspect };
+        settledView.y = step.camera.y + step.camera.height / 2 - settledView.height / 2;
+        if (isInsideView(textBoxOf(upstreamRecord), settledView)) return;
+        var proxyKey = nodeId + ">" + step.nodeId;
+        // Placed once, when it first appears, and kept still for the rest of the step.
+        var placement = null;
+        if (!activeProxies[proxyKey]) {
+          var targetRecord = staticRecords[step.nodeId] || (history && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[step.nodeId]);
+          var edgeRecord = targetRecord && edgeRecordBetween(nodeId, step.nodeId, historyIndex);
+          if (!edgeRecord || edgeRecord.element.style.display === "none") return;
+          placement = proxyPlacementOf(upstreamRecord, edgeRecord, targetRecord, settledView, proxyObstacleBoxes(settledView, targetRecord, historyIndex));
+        }
+        showProxy(proxyKey, upstreamRecord, placement, Math.min(standInFadeIn, cameraTravelFraction));
+      });
+    }
+    // The inquired node and everything upstream of it that is on the sheet: black, with the arrows between them.
+    var inquiryNodeIds = inquiredRecord ? upstreamIdsOfInquiry(inquiredRecord.node.id, history, historyIndex) : {};
+    Object.keys(inquiryNodeIds).forEach(function (nodeId) {
+      var inquiryRecord = recordOfNode(nodeId, historyIndex);
+      // Faint words (a fast sweep's) come up to full strength while they are part of the inquiry.
+      if (Number(inquiryRecord.group.getAttribute("opacity") || 1) < 1) setGroupOpacity(inquiryRecord.group, 1);
+      setGroupHighlight(inquiryRecord.group, true);
+      nowHighlighted.push(inquiryRecord.group);
+    });
+    removeUnwantedProxies();
+    highlightedGroups.forEach(function (group) { if (nowHighlighted.indexOf(group) < 0) setGroupHighlight(group, false); });
+    highlightedGroups = nowHighlighted;
+    // The arrows into the node being told are black with it.
+    var nowHighlightedEdges = [];
+    if (isTellingNode) {
+      var candidateEdges = staticEdgeRecords.concat(history && drawnHistories[historyIndex] ? drawnHistories[historyIndex].edges : []);
+      candidateEdges.forEach(function (edgeRecord) {
+        if (edgeRecord.edge.to !== step.nodeId) return;
+        setEdgeHighlight(edgeRecord, true);
+        nowHighlightedEdges.push(edgeRecord);
+      });
+    }
+    if (inquiredRecord) {
+      staticEdgeRecords.concat(historyIndex >= 0 && drawnHistories[historyIndex] ? drawnHistories[historyIndex].edges : []).forEach(function (edgeRecord) {
+        if (!inquiryNodeIds[edgeRecord.edge.to] || !inquiryNodeIds[edgeRecord.edge.from] || edgeRecord.element.style.display === "none") return;
+        setEdgeHighlight(edgeRecord, true);
+        nowHighlightedEdges.push(edgeRecord);
+      });
+    }
+    highlightedEdgeRecords.forEach(function (edgeRecord) { if (nowHighlightedEdges.indexOf(edgeRecord) < 0) setEdgeHighlight(edgeRecord, false); });
+    highlightedEdgeRecords = nowHighlightedEdges;
+    placeInquiryCard(inquiredRecord);
+  }
+
   function render(beatPosition) {
+    if (isActs() && !overviewMode) { renderActs(beatPosition); return; }
+    hideActsDressing();
+    renderFull(isActs() ? 0 : beatPosition);
+  }
+  function renderFull(beatPosition) {
     var span = spanAt(beatPosition);
     var localBeat = beatPosition - span.start;
     var stepIndex = stepIndexAt(span, localBeat);
     var step = span.steps[stepIndex];
-    var fadeBeats = Math.max(0.05, 0.45 * eventsPerSecond);
-    var drawBeats = Math.max(0.08, 0.7 * eventsPerSecond);
+    var fadeBeats = Math.max(0.05, 0.45 * loopRate());
+    var drawBeats = Math.max(0.08, 0.7 * loopRate());
     var isPrologue = !!span.isPrologue;
     var history = isPrologue ? null : ensureLayout(span);
     var historyIndex = isPrologue ? -1 : history.index;
@@ -2115,26 +2595,20 @@
       var stepBefore = stepIndex > 0 ? span.steps[stepIndex - 1] : null;
       // After a sweep the camera starts from where the sweep ended.
       var fromCamera = stepIndex === 0 ? (previousSpan ? previousSpan.steps[previousSpan.steps.length - 1].camera : step.camera) : stepBefore.kind === "sweep" ? stepBefore.cameraEnd : stepBefore.camera;
-      var travelBeats = Math.min(step.length * 0.6, 1.1 * eventsPerSecond);
+      var travelBeats = Math.min(step.length * 0.6, 1.1 * loopRate());
       var progress = easeInOut(Math.min(1, Math.max(0, (localBeat - step.start) / Math.max(0.01, travelBeats))));
       cameraTravelFraction = progress;
       previousStepOnScreen = stepIndex > 0 ? span.steps[stepIndex - 1] : null;
       camera = {};
       ["x", "y", "width", "height"].forEach(function (keyName) { camera[keyName] = fromCamera[keyName] + (step.camera[keyName] - fromCamera[keyName]) * progress; });
     }
+    if (cameraOverride) camera = cameraOverride;
+    if (stillCamera) camera = stillCamera;
     var windowAspect = stageElement.clientHeight / Math.max(1, stageElement.clientWidth);
     var centreY = camera.y + camera.height / 2;
     camera = { x: camera.x, width: camera.width, height: camera.width * windowAspect, y: centreY - camera.width * windowAspect / 2 };
     // While paused the viewer may have zoomed (about the view's centre) and dragged the sheet aside.
-    if (!isPlaying) {
-      var zoomedWidth = camera.width * inspectionZoomFactor;
-      var zoomedHeight = zoomedWidth * windowAspect;
-      camera = {
-        x: camera.x + (camera.width - zoomedWidth) / 2 + panOffset.x,
-        y: camera.y + (camera.height - zoomedHeight) / 2 + panOffset.y,
-        width: zoomedWidth, height: zoomedHeight,
-      };
-    }
+    camera = lookAround(camera);
     lastCameraWidth = camera.width;
     stageElement.setAttribute("viewBox", camera.x.toFixed(1) + " " + camera.y.toFixed(1) + " " + camera.width.toFixed(1) + " " + camera.height.toFixed(1));
 
@@ -2217,79 +2691,10 @@
     }
     keepDrawn(keep);
 
-    // The node being told and its direct upstreams in black lettering; the upstreams a step further back fully visible.
-    var nowHighlighted = [];
-    var inquiredRecord = inquiredRecordNow(historyIndex);
-    var isTellingNode = !inquiredRecord && !overviewMode && step && (step.kind === "tech" || step.kind === "event" || step.kind === "ending");
-    if (isTellingNode) {
-      var toldRecord = staticRecords[step.nodeId] || (history && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[step.nodeId]);
-      var toldAppearAt = isPrologue ? prologueSpan.appear[step.nodeId] : history.appear[step.nodeId];
-      if (toldRecord && (toldAppearAt === undefined || localBeat >= toldAppearAt)) {
-        setGroupHighlight(toldRecord.group, true);
-        nowHighlighted.push(toldRecord.group);
-      }
-    }
-    var tellsNode = !inquiredRecord && !overviewMode && step && (step.kind === "tech" || step.kind === "event" || step.kind === "ending") && step.relatedIds && step.relatedIds.length;
-    if (tellsNode) {
-      var upstreamDepths = upstreamDepthsOf(step, isPrologue ? prologueParentIdsById : parentIdsOfHistory(history));
-      var standInFadeIn = Math.min(1, Math.max(0, (localBeat - step.start) / 0.35));
-      Object.keys(upstreamDepths).forEach(function (nodeId) {
-        var upstreamRecord = staticRecords[nodeId] || (history && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[nodeId]);
-        if (!upstreamRecord) return;
-        var depth = upstreamDepths[nodeId];
-        var minimumOpacity = depth === 1 ? 1 : 0.9;
-        if (Number(upstreamRecord.group.getAttribute("opacity") || 0) < minimumOpacity || upstreamRecord.group.style.display === "none") setGroupOpacity(upstreamRecord.group, minimumOpacity);
-        // A direct upstream turns black; outside the view the camera settles on it gets a stand-in at the top of its arrow.
-        if (depth !== 1) return;
-        setGroupHighlight(upstreamRecord.group, true);
-        nowHighlighted.push(upstreamRecord.group);
-        var settledView = { x: step.camera.x, width: step.camera.width, height: step.camera.width * windowAspect };
-        settledView.y = step.camera.y + step.camera.height / 2 - settledView.height / 2;
-        if (isInsideView(textBoxOf(upstreamRecord), settledView)) return;
-        var proxyKey = nodeId + ">" + step.nodeId;
-        // Placed once, when it first appears, and kept still for the rest of the step.
-        var placement = null;
-        if (!activeProxies[proxyKey]) {
-          var targetRecord = staticRecords[step.nodeId] || (history && drawnHistories[historyIndex] && drawnHistories[historyIndex].records[step.nodeId]);
-          var edgeRecord = targetRecord && edgeRecordBetween(nodeId, step.nodeId, historyIndex);
-          if (!edgeRecord || edgeRecord.element.style.display === "none") return;
-          placement = proxyPlacementOf(upstreamRecord, edgeRecord, targetRecord, settledView, proxyObstacleBoxes(settledView, targetRecord, historyIndex));
-        }
-        showProxy(proxyKey, upstreamRecord, placement, Math.min(standInFadeIn, cameraTravelFraction));
-      });
-    }
-    // The inquired node and everything upstream of it that is on the sheet: black, with the arrows between them.
-    var inquiryNodeIds = inquiredRecord ? upstreamIdsOfInquiry(inquiredRecord.node.id, history, historyIndex) : {};
-    Object.keys(inquiryNodeIds).forEach(function (nodeId) {
-      var inquiryRecord = recordOfNode(nodeId, historyIndex);
-      // Faint words (a fast sweep's) come up to full strength while they are part of the inquiry.
-      if (Number(inquiryRecord.group.getAttribute("opacity") || 1) < 1) setGroupOpacity(inquiryRecord.group, 1);
-      setGroupHighlight(inquiryRecord.group, true);
-      nowHighlighted.push(inquiryRecord.group);
+    renderTelling({
+      step: step, history: history, historyIndex: historyIndex, isPrologue: isPrologue, localBeat: localBeat, windowAspect: windowAspect,
+      cameraTravelFraction: cameraTravelFraction, toldAppearAt: isPrologue ? prologueSpan.appear[step.nodeId] : history.appear[step.nodeId],
     });
-    removeUnwantedProxies();
-    highlightedGroups.forEach(function (group) { if (nowHighlighted.indexOf(group) < 0) setGroupHighlight(group, false); });
-    highlightedGroups = nowHighlighted;
-    // The arrows into the node being told are black with it.
-    var nowHighlightedEdges = [];
-    if (isTellingNode) {
-      var candidateEdges = staticEdgeRecords.concat(history && drawnHistories[historyIndex] ? drawnHistories[historyIndex].edges : []);
-      candidateEdges.forEach(function (edgeRecord) {
-        if (edgeRecord.edge.to !== step.nodeId) return;
-        setEdgeHighlight(edgeRecord, true);
-        nowHighlightedEdges.push(edgeRecord);
-      });
-    }
-    if (inquiredRecord) {
-      staticEdgeRecords.concat(historyIndex >= 0 && drawnHistories[historyIndex] ? drawnHistories[historyIndex].edges : []).forEach(function (edgeRecord) {
-        if (!inquiryNodeIds[edgeRecord.edge.to] || !inquiryNodeIds[edgeRecord.edge.from] || edgeRecord.element.style.display === "none") return;
-        setEdgeHighlight(edgeRecord, true);
-        nowHighlightedEdges.push(edgeRecord);
-      });
-    }
-    highlightedEdgeRecords.forEach(function (edgeRecord) { if (nowHighlightedEdges.indexOf(edgeRecord) < 0) setEdgeHighlight(edgeRecord, false); });
-    highlightedEdgeRecords = nowHighlightedEdges;
-    placeInquiryCard(inquiredRecord);
 
     // The divergence mark sits above the first event this history did not share with the last one.
     var divergenceStep = null;
@@ -2316,7 +2721,7 @@
     cursorLine.hidden = cursorY === null;
     updateSheetMood(overviewMode ? null : isPrologue ? prologueSpan : history, localBeat, cursorY !== null ? pixelsToYear(cursorY) : null);
     var stampText = cursorY !== null ? String(cursorYear) : "";
-    if (yearStamp.textContent !== stampText) yearStamp.textContent = stampText;
+    setYearStamp(stampText, step.kind === "sweep" ? cursorYear : step.year);
 
     if (overviewMode) {
       renderTally(endingCountsBefore[endingCountsBefore.length - 1], null, histories.length);
@@ -2330,7 +2735,7 @@
       var role = intervention.role;
       renderTally(endingReached ? role.endingCounts : {}, endingReached ? history.iteration.ending : null, endingReached ? role.branchCount : 0);
       setStepCaption("intervention:" + intervention.chosenIndexes.join("") + ":" + stepIndex, step.caption);
-      document.getElementById("clock").textContent = cursorYear !== null ? String(cursorYear) : role.roleName;
+      document.getElementById("clock").textContent = cursorYear !== null ? String(cursorYear) : role.isIndividual ? "Your history" : role.roleName;
     } else {
       var liveCounts = Object.assign({}, endingCountsBefore[historyIndex]);
       if (endingReached) liveCounts[history.iteration.ending] = (liveCounts[history.iteration.ending] || 0) + 1;
@@ -2338,6 +2743,553 @@
       setStepCaption(historyIndex + ":" + stepIndex, step.caption);
       document.getElementById("clock").textContent = cursorYear !== null ? String(cursorYear) : "History " + (historyIndex + 1);
     }
+  }
+
+  // ══ Four acts: where we stand · one future · turning points · the landscape ══
+  // The default way through the Glimpses. The first three acts are the loop's own first three parts (the real past, the
+  // first history in full, the second by its turning points), drawn by renderFull at their own pace; a typed intro comes
+  // before them and "we are here" after the real past. The fourth act lays all the other futures over one another.
+  // ?mode=full keeps the loop through every history; the Interventions mode is untouched.
+  var ACT_NAMES = ["Where we stand", "One future", "Turning points", "The landscape"];
+  // Beats a second at 1×: the loop's own default pace; the intro and "we are here"; the landscape.
+  var LOOP_RATE = 0.5;
+  var QUIET_RATE = 0.7;
+  var LANDSCAPE_RATE = 2;
+  var ACT3_SECONDS_PER_HISTORY = 0.45;
+  // At least this many beats between two dark chords of the landscape (about one every two seconds).
+  var LANDSCAPE_DARK_CHORD_SPACING_BEATS = 4;
+  var TOLD_HISTORIES = 2;
+  var NOW_LINE_PIXELS = PROLOGUE_BOTTOM_PIXELS - 20;
+  // The typed intro before the real past; off for now.
+  var PLAYS_INTRO = false;
+  var fourActs = [];
+  var traceCues = [];
+  var nowMark = null;
+  var nowCamera = null;
+  var landscapeSpines = [];
+  // Set by the acts for one drawing of renderFull: a camera in place of the step's own.
+  var cameraOverride = null;
+  // A fixed view for still pictures of the sheet (qa/long-scroll.mjs); it wins over every other camera.
+  var stillCamera = null;
+  function isActs() { return actsEnabled && !interventionMode && fourActs.length > 0; }
+  function stepOfActs(beatPosition) {
+    var act = fourActAt(beatPosition);
+    return act.steps[stepIndexAt(act, beatPosition - act.start)];
+  }
+  function rateAt(beatPosition) { return isActs() ? eventsPerSecond * stepOfActs(beatPosition).rate : eventsPerSecond; }
+  // The rate renderFull draws and fades at.
+  function loopRate() { return isActs() ? eventsPerSecond * LOOP_RATE : eventsPerSecond; }
+  function clampUnit(value) { return Math.min(1, Math.max(0, value)); }
+  function endingStepOf(iteration) { return iteration.steps.filter(function (step) { return step.kind === "ending"; })[0] || null; }
+  function endingRecordOf(iteration) { var step = endingStepOf(iteration); return step ? staticRecords[baseId(step.nodeId)] || null : null; }
+  function cameraForSpan(topY, bottomY, minimumWidth) {
+    // Room at the foot for the transport bar, so the lowest row is never under it.
+    var span = bottomY - topY;
+    topY -= 0.03 * span;
+    bottomY += 0.12 * span;
+    var width = Math.max(minimumWidth, (bottomY - topY) / stageAspect);
+    var height = width * stageAspect;
+    return { x: WORLD_WIDTH / 2 - width / 2, y: (topY + bottomY) / 2 - height / 2, width: width, height: height };
+  }
+  function blendCamera(fromCamera, toCamera, progress) {
+    var blended = {};
+    ["x", "y", "width", "height"].forEach(function (keyName) { blended[keyName] = fromCamera[keyName] + (toCamera[keyName] - fromCamera[keyName]) * progress; });
+    return blended;
+  }
+  var SPINE_WINDOW_PIXELS = 7 * FUTURE_PIXELS_PER_YEAR;
+  function eventCentroids(history, fromY, toY) {
+    var records = history.layout.records;
+    var events = Object.keys(records).map(function (nodeId) { return records[nodeId]; })
+      .filter(function (record) { return record.node.kind === "event" && record.y >= fromY && record.y < toY; });
+    var points = [];
+    for (var windowTop = fromY; windowTop < toY; windowTop += SPINE_WINDOW_PIXELS) {
+      var inWindow = events.filter(function (record) { return record.y >= windowTop && record.y < Math.min(toY, windowTop + SPINE_WINDOW_PIXELS); });
+      if (!inWindow.length) continue;
+      points.push({
+        x: inWindow.reduce(function (sum, record) { return sum + record.x; }, 0) / inWindow.length,
+        y: inWindow.reduce(function (sum, record) { return sum + record.y; }, 0) / inWindow.length,
+      });
+    }
+    return points;
+  }
+  function smoothPathThrough(points) {
+    if (points.length < 2) return "";
+    var pathData = "M" + points[0].x.toFixed(1) + " " + points[0].y.toFixed(1);
+    for (var pointIndex = 0; pointIndex < points.length - 1; pointIndex++) {
+      var before = points[Math.max(0, pointIndex - 1)];
+      var from = points[pointIndex];
+      var to = points[pointIndex + 1];
+      var after = points[Math.min(points.length - 1, pointIndex + 2)];
+      pathData += " C" + (from.x + (to.x - before.x) / 6).toFixed(1) + " " + (from.y + (to.y - before.y) / 6).toFixed(1) + " " +
+        (to.x - (after.x - from.x) / 6).toFixed(1) + " " + (to.y - (after.y - from.y) / 6).toFixed(1) + " " + to.x.toFixed(1) + " " + to.y.toFixed(1);
+    }
+    return pathData;
+  }
+  function makeSpineElement(points) {
+    var element = createSvgElement("path", { d: smoothPathThrough(points), fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" }, layers.spines);
+    element.style.display = "none";
+    return { element: element, state: "" };
+  }
+  // Styles a spine only when its look changes. Widths are screen pixels.
+  function styleSpine(spine, color, width, opacity) {
+    var state = opacity <= 0.001 ? "hidden" : color + "|" + width + "|" + opacity.toFixed(2);
+    if (state === spine.state) return;
+    spine.state = state;
+    spine.element.style.display = state === "hidden" ? "none" : "";
+    if (state === "hidden") return;
+    spine.element.setAttribute("stroke", color);
+    spine.element.setAttribute("stroke-width", String(width));
+    spine.element.setAttribute("opacity", opacity.toFixed(2));
+  }
+  function landscapeSpine(historyIndex) {
+    if (!landscapeSpines[historyIndex]) {
+      var history = ensureLayout(histories[historyIndex]);
+      var endingRecord = endingRecordOf(history.iteration);
+      var endingTop = endingRecord.y + endingRecord.extents.inY - 6;
+      landscapeSpines[historyIndex] = makeSpineElement([{ x: WORLD_WIDTH / 2, y: NOW_LINE_PIXELS }].concat(eventCentroids(history, FUTURE_TOP_PIXELS + 260, endingTop - 60), [{ x: endingRecord.x, y: endingTop }]));
+    }
+    return landscapeSpines[historyIndex];
+  }
+
+  function buildFourActs() {
+    fourActs = [];
+    traceCues = [];
+    var beat = 0;
+    function addAct(steps) {
+      var act = { index: fourActs.length, name: ACT_NAMES[fourActs.length], start: beat, steps: steps, length: 0 };
+      steps.forEach(function (step) { step.start = act.length; act.length += step.length; });
+      beat += act.length;
+      fourActs.push(act);
+    }
+    // A stretch of the loop, drawn exactly as the loop draws it.
+    function loopStep(span) { return { kind: "loop", span: span, loopStart: span.start, length: span.length, rate: LOOP_RATE }; }
+    nowCamera = cameraOn(WORLD_WIDTH / 2, PROLOGUE_BOTTOM_PIXELS + 40, [], 2700);
+    addAct((PLAYS_INTRO ? [{ kind: "intro", length: buildIntroSegments().length, rate: QUIET_RATE, caption: prologueSpan.steps[0].caption }] : []).concat([
+      loopStep(prologueSpan),
+      {
+        kind: "now", length: 3.5, rate: QUIET_RATE,
+        caption: { kicker: "Now · the end of " + (FUTURE_START_YEAR - 1), headline: "We are here", body: "Everything above the red line has happened. Everything below it is simulated, played out by the game's engine from the winter of " + FUTURE_START_YEAR + ".", meta: "Companies, states and institutions keep choosing. Which of these futures we get depends on what they choose." },
+      },
+    ]));
+    addAct([loopStep(histories[0])]);
+    addAct([loopStep(histories[1])]);
+
+    var landscapeCount = histories.length - TOLD_HISTORIES;
+    function eventsWhere(test) { return Object.keys(historiesWith).filter(function (nodeId) { return nodeById[nodeId] && nodeById[nodeId].kind === "event" && test(historiesWith[nodeId] / GLIMPSES_HISTORY_COUNT); }).length; }
+    var nearlyAlways = eventsWhere(function (share) { return share >= 0.9; });
+    var rarely = eventsWhere(function (share) { return share <= 0.1; });
+    var commonest = Object.keys(endingTotals).sort(function (first, second) { return endingTotals[second] - endingTotals[first]; })[0];
+    addAct([
+      {
+        kind: "landscape-intro", length: 4, rate: LANDSCAPE_RATE, camera: cameraForSpan(PROLOGUE_BOTTOM_PIXELS - 80, FUTURE_TOP_PIXELS + 1400, 3300),
+        caption: { kicker: "Act 3 · " + ACT_NAMES[3], headline: "All the other futures", body: "Now everything changes at once: new seeds, new dice, every actor choosing differently. Each future leaves its trace; routes taken often grow darker.", meta: "" },
+      },
+      {
+        kind: "accumulate", length: landscapeCount * ACT3_SECONDS_PER_HISTORY, rate: LANDSCAPE_RATE,
+        cameraAt: function (progress) {
+          var width = 3300;
+          var height = width * stageAspect;
+          var topCentre = PROLOGUE_BOTTOM_PIXELS - 80 + height / 2;
+          var bottomCentre = Math.max(topCentre, WORLD_HEIGHT + 120 - height / 2);
+          var centreY = topCentre + (bottomCentre - topCentre) * easeInOut(clampUnit(progress));
+          return { x: WORLD_WIDTH / 2 - width / 2, y: centreY - height / 2, width: width, height: height };
+        },
+      },
+      {
+        kind: "landscape", length: 14, rate: LANDSCAPE_RATE, cameraAt: function () { return cameraForSpan(PROLOGUE_BOTTOM_PIXELS - 120, WORLD_HEIGHT, 3300); },
+        caption: {
+          kicker: "Act 3 · Every future, one sheet",
+          headline: "What is fixed, and what is still a choice",
+          body: nearlyAlways + " events happen in nearly every future. " + rarely + " happen in fewer than one in ten. No ending is certain: the most common, " + titleCase(story.endings[commonest].label) + ", comes in about one future in " + Math.round(GLIMPSES_HISTORY_COUNT / endingTotals[commonest]) + ".",
+          meta: "Where do we stand? At the top of the sheet, where every one of these paths is still open.",
+        },
+      },
+    ]);
+    // Each history joins the sheet with a bell that tells how it ends: bright for a good ending, low and muffled for a
+    // bad one. The worst also strike a dark chord, spaced out so that the chords do not pile up.
+    var lastDarkChordBeat = -Infinity;
+    for (var landscapeIndex = 0; landscapeIndex < landscapeCount; landscapeIndex++) {
+      var landscapeIteration = histories[TOLD_HISTORIES + landscapeIndex].iteration;
+      var endingRecord = endingRecordOf(landscapeIteration);
+      var endingRating = ratingOf("ending_" + landscapeIteration.ending);
+      var endingImpact = endingRating ? Math.max(0, endingRating.impact) : 0;
+      var traceBeat = fourActs[3].start + 4 + landscapeIndex * ACT3_SECONDS_PER_HISTORY;
+      var strikesDarkChord = endingImpact >= 2 && traceBeat - lastDarkChordBeat >= LANDSCAPE_DARK_CHORD_SPACING_BEATS;
+      if (strikesDarkChord) lastDarkChordBeat = traceBeat;
+      traceCues.push({ beat: traceBeat, kind: "trace", position: endingRecord ? endingRecord.x / WORLD_WIDTH : 0.5, darkness: DARKNESS_BY_IMPACT[endingImpact], chordImpact: strikesDarkChord ? endingImpact : 0 });
+    }
+    totalBeats = beat;
+  }
+  // The loop's own cues, moved to where the acts play them, and the landscape's.
+  function actsCuesBetween(fromBeat, toBeat) {
+    var crossed = [];
+    fourActs.forEach(function (act) {
+      act.steps.forEach(function (step) {
+        if (step.kind !== "loop") return;
+        var shift = act.start + step.start - step.loopStart;
+        step.span.cues.forEach(function (cue) {
+          var beat = cue.beat + shift;
+          if (beat > fromBeat && beat <= toBeat) crossed.push(Object.assign({}, cue, { beat: beat }));
+        });
+      });
+    });
+    return crossed.concat(traceCues.filter(function (cue) { return cue.beat > fromBeat && cue.beat <= toBeat; }));
+  }
+  function fourActAt(beatPosition) {
+    for (var actIndex = fourActs.length - 1; actIndex >= 0; actIndex--) if (fourActs[actIndex].start <= beatPosition) return fourActs[actIndex];
+    return fourActs[0];
+  }
+  function stepCamera(step, progress) { return step.cameraAt ? step.cameraAt(progress) : step.camera; }
+  function landscapeAdded(act, localBeat) {
+    var accumulateStep = act.steps[1];
+    if (localBeat < accumulateStep.start) return 0;
+    return Math.min(histories.length - TOLD_HISTORIES, Math.floor((localBeat - accumulateStep.start) / ACT3_SECONDS_PER_HISTORY) + 1);
+  }
+  function hideActsDressing() {
+    if (!nowMark) return;
+    nowMark.style.display = "none";
+    landscapeSpines.forEach(function (spine) { styleSpine(spine, INK_COLOR, 0.8, 0); });
+    renderIntro(false, 0);
+  }
+  function leaveActs() {
+    returningFrom = null;
+    document.body.classList.remove("four-acts", "panels-away", "tally-away");
+    hideActsDressing();
+    showActTransport(false);
+    setPaceRange(0.2, 6, 0.5);
+    setPanelsHidden(true);
+  }
+  function showNowMark(opacity) {
+    nowMark.style.display = opacity > 0.001 ? "" : "none";
+    nowMark.setAttribute("opacity", opacity.toFixed(2));
+  }
+
+  function renderActs(beatPosition) {
+    var act = fourActAt(beatPosition);
+    var localBeat = beatPosition - act.start;
+    var stepIndex = stepIndexAt(act, localBeat);
+    var step = act.steps[stepIndex];
+    var stepBeat = localBeat - step.start;
+    if (act.index === 3) renderLandscape(act, step, localBeat);
+    else {
+      landscapeSpines.forEach(function (spine) { styleSpine(spine, INK_COLOR, 0.8, 0); });
+      if (step.kind === "loop") {
+        // From "we are here" the camera goes on to the first future.
+        var opening = histories[0].steps[0];
+        if (step.span === histories[0] && stepBeat < opening.length) cameraOverride = blendCamera(nowCamera, opening.camera, easeInOut(clampUnit(stepBeat / Math.min(opening.length * 0.6, 1.1 * loopRate()))));
+        renderFull(step.loopStart + Math.min(stepBeat, step.length - 0.0001));
+      } else if (step.kind === "intro") renderFull(0);
+      else {
+        var lastCamera = prologueSpan.steps[prologueSpan.steps.length - 1].camera;
+        cameraOverride = blendCamera(lastCamera, nowCamera, easeInOut(clampUnit(stepBeat / 1.2)));
+        renderFull(prologueSpan.length - 0.0001);
+      }
+      cameraOverride = null;
+      if (step.kind !== "loop") {
+        cursorLine.hidden = true;
+        setYearStamp("", null);
+        setStepCaption("acts:" + step.kind, step.caption);
+      }
+      showNowMark(act.index > 0 ? 1 : step.kind === "now" ? clampUnit((stepBeat - 0.6) / 0.8) : 0);
+    }
+    renderIntro(step.kind === "intro", stepBeat);
+    renderActStrip(act.index, localBeat);
+    showTallyInLastAct(act.index === 3);
+  }
+
+  function renderLandscape(act, step, localBeat) {
+    var progress = clampUnit((localBeat - step.start) / step.length);
+    var rate = eventsPerSecond * LANDSCAPE_RATE;
+    var stepIndex = act.steps.indexOf(step);
+    var travel = easeInOut(clampUnit((localBeat - step.start) / Math.min(step.length * 0.6, 1.5 * rate)));
+    var lastHistory = ensureLayout(histories[TOLD_HISTORIES - 1]);
+    var fromCamera = stepIndex > 0 ? stepCamera(act.steps[stepIndex - 1], 1) : lastHistory.steps[lastHistory.steps.length - 1].camera;
+    var camera = blendCamera(fromCamera, stepCamera(step, progress), travel);
+    var windowAspect = stageAspectNow();
+    var centreY = camera.y + camera.height / 2;
+    camera = lookAround({ x: camera.x, width: camera.width, height: camera.width * windowAspect, y: centreY - camera.width * windowAspect / 2 });
+    lastCameraWidth = camera.width;
+    stageElement.setAttribute("viewBox", camera.x.toFixed(1) + " " + camera.y.toFixed(1) + " " + camera.width.toFixed(1) + " " + camera.height.toFixed(1));
+
+    var added = landscapeAdded(act, localBeat);
+    var counts = {};
+    for (var countIndex = 0; countIndex < TOLD_HISTORIES + added; countIndex++) counts[histories[countIndex].iteration.ending] = (counts[histories[countIndex].iteration.ending] || 0) + 1;
+    var lastIteration = added ? histories[TOLD_HISTORIES + added - 1].iteration : null;
+    var currentEnding = step.kind === "accumulate" && lastIteration ? lastIteration.ending : null;
+    Object.keys(staticRecords).forEach(function (nodeId) {
+      var record = staticRecords[nodeId];
+      var isEnding = record.node.kind === "ending";
+      setGroupOpacity(record.group, !isEnding ? 0.7 : step.kind === "landscape" || currentEnding === record.node.endingKey ? 1 : counts[record.node.endingKey] ? 0.75 : 0.42);
+      if (isEnding) record.group.tallyElement.textContent = counts[record.node.endingKey] ? "× " + counts[record.node.endingKey] : "";
+    });
+    staticEdgeRecords.forEach(function (edgeRecord) { drawOn(edgeRecord, -1, 1, 1, 0.43); });
+
+    for (var layoutIndex = 0; layoutIndex < TOLD_HISTORIES + added; layoutIndex++) ensureLayout(histories[layoutIndex]);
+    if (lastTraceCount !== TOLD_HISTORIES + added) {
+      lastTraceCount = TOLD_HISTORIES + added;
+      traceElements.forEach(function (traceElement, traceIndex) { if (traceElement) traceElement.style.display = traceIndex < lastTraceCount ? "" : "none"; });
+    }
+    for (var spineIndex = 0; spineIndex < histories.length; spineIndex++) {
+      if (spineIndex >= TOLD_HISTORIES + added) { if (landscapeSpines[spineIndex]) styleSpine(landscapeSpines[spineIndex], INK_COLOR, 0.8, 0); continue; }
+      var age = step.kind === "accumulate" && spineIndex >= TOLD_HISTORIES ? (localBeat - act.steps[1].start) - (spineIndex - TOLD_HISTORIES) * ACT3_SECONDS_PER_HISTORY : 99;
+      if (age < 1.2) styleSpine(landscapeSpine(spineIndex), RED_COLOR, 2.2, 0.9 - 0.5 * clampUnit(age / 1.2));
+      else styleSpine(landscapeSpine(spineIndex), INK_COLOR, 0.8, 0.2);
+    }
+    // The last told history's words fade out as the landscape begins.
+    var keep = [];
+    if (localBeat < 1.6) {
+      keep.push(lastHistory.index);
+      var fadingDrawn = drawHistory(lastHistory);
+      var fade = Math.max(0, 1 - localBeat / 1.5);
+      Object.keys(fadingDrawn.records).forEach(function (nodeId) {
+        setGroupOpacity(fadingDrawn.records[nodeId].group, lastHistory.appear[nodeId] === undefined ? 0 : fade);
+        if (fadingDrawn.records[nodeId].group.newTag) fadingDrawn.records[nodeId].group.newTag.style.display = "none";
+      });
+      fadingDrawn.edges.forEach(function (edgeRecord) { drawOn(edgeRecord, lastHistory.edgeAppear[edgeRecord.edge.id] === undefined ? undefined : -1, 1, 1, fade); });
+    }
+    keepDrawn(keep);
+    divergenceMark.style.display = "none";
+    renderTelling({ step: step, history: null, historyIndex: -1, isPrologue: false, localBeat: localBeat, windowAspect: windowAspect, cameraTravelFraction: travel, toldAppearAt: undefined });
+    cursorLine.hidden = true;
+    setYearStamp("", null);
+    updateSheetMood(null, localBeat, null);
+    showNowMark(1);
+    renderTally(counts, currentEnding, 0);
+    if (step.kind === "accumulate") setStepCaption("act3:accumulate:" + added, {
+      kicker: "Act 3 · " + ACT_NAMES[3],
+      headline: lastIteration ? titleCase(story.endings[lastIteration.ending].label) + ", " + wholeYearOf(lastIteration.endYear) : "",
+      body: "New seeds, new dice, every actor choosing differently. Each future leaves its trace; routes taken often grow darker.",
+      meta: lastIteration ? "Player: " + seatNameOf(lastIteration) + "." : "",
+    });
+    else setStepCaption("act3:" + step.kind, step.caption);
+  }
+
+  // ── The intro: the title panel fades in and types itself in the middle of the window, then docks in the corner ──
+  var TYPE_CHARS_PER_BEAT = 75;
+  var introSegments = null;
+  var introShowing = false;
+  function mastheadSentence() { return "Futures played by THE LAST DAY OF AIs. The real past to " + (FUTURE_START_YEAR - 1) + ", then simulated futures, each drawn at the years it happened, on one sheet after Alfred H. Barr, Jr.'s 1936 chart."; }
+  function footnoteSentence() { return "Above the red " + FUTURE_START_YEAR + " line is the real past: real technologies at the year they first appeared, with who made them, and real events. Below it, every history is a full game from the simulation's engine, one season a turn from the winter of " + FUTURE_START_YEAR + ", with every actor played by the game's own bot. Each history's events sit at the season they happened in that history; when it ends, its path stays as a faint trace." + (HAS_STARTING_STRIP ? " The strip just below the line holds technologies the game gives actors at the start." : "") + (actsEnabled ? " Four acts: where we stand; one future in full; another by its turning points; and the landscape of all the other futures." : " Each history starts from a new seed.") + " The sequence loops."; }
+  function controlsSentence() { return "How to watch: the act names at the bottom (or the ← → keys) jump between acts, and the line under them is the timeline. Pace is a speed multiplier (default 1×). Drag the sheet, scroll or pinch to look around: the story pauses; rest on a name to read it. Play or Space goes on, and the view returns to the story. A click on the sheet puts these panels away; another brings them back. Intervene, at the corner, lets you take a part."; }
+  function buildIntroSegments() {
+    var segments = [
+      { element: "masthead-title", text: "Glimpses of This Century", pauseAfter: 0.4 },
+      { element: "masthead-text", text: mastheadSentence(), pauseAfter: 0.8 },
+      { element: "footnote", text: footnoteSentence(), pauseAfter: 0.6 },
+      { element: "controls-note", text: controlsSentence(), pauseAfter: 0 },
+    ];
+    var beat = 0.6;
+    segments.forEach(function (segment) {
+      segment.start = beat;
+      segment.length = segment.text.length / TYPE_CHARS_PER_BEAT;
+      beat += segment.length + segment.pauseAfter;
+    });
+    introSegments = { segments: segments, length: beat + 2 };
+    return introSegments;
+  }
+  function renderIntro(active, introBeat) {
+    var masthead = document.getElementById("masthead");
+    var about = masthead.querySelector("details.about");
+    if (!active) {
+      if (!introShowing) return;
+      introShowing = false;
+      // Dock: the centred card shrinks into its place in the top-left corner.
+      var before = masthead.getBoundingClientRect();
+      document.body.classList.remove("intro-playing");
+      masthead.style.opacity = "";
+      introSegments.segments.forEach(function (segment) {
+        var element = document.getElementById(segment.element);
+        element.textContent = segment.text;
+        element.classList.remove("typing");
+        element.style.opacity = "";
+      });
+      about.open = false;
+      var after = masthead.getBoundingClientRect();
+      if (masthead.animate && after.width > 0 && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        masthead.animate([
+          { transformOrigin: "top left", transform: "translate(" + (before.left - after.left).toFixed(1) + "px, " + (before.top - after.top).toFixed(1) + "px) scale(" + (before.width / after.width).toFixed(3) + ")" },
+          { transformOrigin: "top left", transform: "none" },
+        ], { duration: 850, easing: "cubic-bezier(0.22, 0.7, 0.2, 1)" });
+      }
+      return;
+    }
+    introShowing = true;
+    document.body.classList.add("intro-playing");
+    masthead.style.opacity = clampUnit(introBeat / 0.6).toFixed(2);
+    var noteFade = 1 - clampUnit((introBeat - (introSegments.length - 0.7)) / 0.6);
+    introSegments.segments.forEach(function (segment, segmentIndex) {
+      var element = document.getElementById(segment.element);
+      var typedCount = Math.max(0, Math.min(segment.text.length, Math.floor((introBeat - segment.start) * TYPE_CHARS_PER_BEAT)));
+      var shown = segment.text.slice(0, typedCount) || "​";
+      if (element.textContent !== shown) element.textContent = shown;
+      var isTyping = introBeat >= segment.start && (typedCount < segment.text.length || (segmentIndex === introSegments.segments.length - 1 && introBeat < introSegments.length - 0.7));
+      element.classList.toggle("typing", isTyping);
+      if (segment.element === "footnote" || segment.element === "controls-note") element.style.opacity = noteFade.toFixed(2);
+    });
+    about.open = introBeat >= introSegments.segments[2].start - 0.3 && introBeat < introSegments.length - 0.08;
+  }
+  function skipIntro() {
+    leaveOverview();
+    setBeat(fourActs[0].start + fourActs[0].steps[1].start + 0.001);
+    if (!isPlaying) play();
+  }
+
+  // ── One timeline for the whole loop ──
+  // Measured in real time at 1× (each act's beats divided by its tempo). The act names stand over the points where
+  // their acts begin; the intro is not on it: the line starts moving when the real past begins.
+  var actTimeline = null;
+  var lastStripIndex = null;
+  function stepSeconds(step) { return step.kind === "intro" ? 0 : step.length / step.rate; }
+  function actSeconds(act) { return act.steps.reduce(function (sum, step) { return sum + stepSeconds(step); }, 0); }
+  function timelineFraction(actIndex, localBeat) {
+    var seconds = 0;
+    for (var index = 0; index < actIndex; index++) seconds += actSeconds(fourActs[index]);
+    fourActs[actIndex].steps.forEach(function (step) { seconds += stepSeconds(step) * clampUnit((localBeat - step.start) / step.length); });
+    return clampUnit(seconds / actTimeline.totalSeconds);
+  }
+  function beatAtFraction(fraction) {
+    var seconds = clampUnit(fraction) * actTimeline.totalSeconds;
+    for (var index = 0; index < fourActs.length; index++) {
+      var act = fourActs[index];
+      for (var stepIndex = 0; stepIndex < act.steps.length; stepIndex++) {
+        var step = act.steps[stepIndex];
+        var length = stepSeconds(step);
+        if (length && seconds <= length) return act.start + step.start + Math.min(step.length - 0.001, Math.max(0.001, seconds * step.rate));
+        seconds -= length;
+      }
+    }
+    return totalBeats - 0.001;
+  }
+  function showActTransport(shown) {
+    document.getElementById("act-strip").hidden = !shown;
+    document.getElementById("acts").hidden = shown;
+    document.querySelector(".transport .scrub").hidden = shown;
+    document.getElementById("clock").hidden = shown;
+    document.getElementById("controls-note").hidden = !shown;
+  }
+  function buildActStrip() {
+    var strip = document.getElementById("act-strip");
+    actTimeline = { totalSeconds: fourActs.reduce(function (sum, act) { return sum + actSeconds(act); }, 0), labels: [], startFractions: [] };
+    var labelRow = document.createElement("div");
+    labelRow.className = "timeline-labels";
+    var bar = document.createElement("div");
+    bar.className = "timeline-bar";
+    bar.tabIndex = 0;
+    bar.setAttribute("role", "slider");
+    bar.setAttribute("aria-label", "Timeline");
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", "100");
+    actTimeline.fill = document.createElement("div");
+    actTimeline.fill.className = "timeline-fill";
+    actTimeline.thumb = document.createElement("div");
+    actTimeline.thumb.className = "timeline-thumb";
+    bar.appendChild(actTimeline.fill);
+    fourActs.forEach(function (act) {
+      var startFraction = timelineFraction(act.index, 0);
+      actTimeline.startFractions.push(startFraction);
+      var label = document.createElement("button");
+      label.type = "button";
+      label.className = "act-label";
+      label.textContent = act.name;
+      label.addEventListener("click", function () { jumpToFourAct(act.index); });
+      labelRow.appendChild(label);
+      actTimeline.labels.push(label);
+      if (act.index > 0) {
+        var tick = document.createElement("span");
+        tick.className = "timeline-tick";
+        tick.style.left = (100 * startFraction).toFixed(2) + "%";
+        bar.appendChild(tick);
+      }
+    });
+    bar.appendChild(actTimeline.thumb);
+    // Dragging the line moves the story and does not pause it.
+    function scrubTo(clientX) {
+      var bounds = bar.getBoundingClientRect();
+      setBeat(beatAtFraction((clientX - bounds.left) / Math.max(1, bounds.width)));
+    }
+    bar.addEventListener("pointerdown", function (pointerEvent) {
+      leaveOverview();
+      try { bar.setPointerCapture(pointerEvent.pointerId); } catch (captureError) { /* pointer already gone */ }
+      scrubTo(pointerEvent.clientX);
+    });
+    bar.addEventListener("pointermove", function (pointerEvent) { if (bar.hasPointerCapture(pointerEvent.pointerId)) scrubTo(pointerEvent.clientX); });
+    strip.appendChild(labelRow);
+    strip.appendChild(bar);
+    actTimeline.labelRow = labelRow;
+    actTimeline.bar = bar;
+    placeTimelineLabels();
+    if (window.ResizeObserver) new ResizeObserver(placeTimelineLabels).observe(labelRow);
+    else window.addEventListener("resize", placeTimelineLabels);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeTimelineLabels);
+  }
+  // Each name starts at its act's point on the line, kept clear of its neighbours and of the line's end.
+  function placeTimelineLabels() {
+    if (!actTimeline) return;
+    var rowWidth = actTimeline.labelRow.clientWidth;
+    var rightLimit = rowWidth;
+    for (var index = actTimeline.labels.length - 1; index >= 0; index--) {
+      var label = actTimeline.labels[index];
+      var left = Math.max(0, Math.min(actTimeline.startFractions[index] * rowWidth, rightLimit - label.offsetWidth));
+      label.style.left = left.toFixed(1) + "px";
+      rightLimit = left - 10;
+    }
+  }
+  function renderActStrip(actIndex, localBeat) {
+    if (!actTimeline) return;
+    var percent = (100 * timelineFraction(actIndex, localBeat)).toFixed(2) + "%";
+    if (actTimeline.fill.style.width !== percent) { actTimeline.fill.style.width = percent; actTimeline.thumb.style.left = percent; }
+    actTimeline.bar.setAttribute("aria-valuenow", String(Math.round(parseFloat(percent))));
+    if (actIndex === lastStripIndex) return;
+    lastStripIndex = actIndex;
+    actTimeline.labels.forEach(function (label, index) {
+      label.classList.toggle("current", index === actIndex);
+      label.setAttribute("aria-current", index === actIndex ? "step" : "false");
+    });
+  }
+  function jumpToFourAct(actIndex) {
+    leaveOverview();
+    setBeat(fourActs[(actIndex + fourActs.length) % fourActs.length].start + 0.001);
+  }
+
+  // ── Back to the story: after looking around, play eases the camera to where the story is ──
+  var FOLLOW_EASE_MS = 900;
+  var returningFrom = null;
+  var lastShownCamera = null;
+  function stageAspectNow() { return stageElement.clientHeight / Math.max(1, stageElement.clientWidth); }
+  // The story's camera, with the viewer's pan and zoom while paused, or on its way back to it.
+  function lookAround(camera) {
+    var shown = camera;
+    if (!isPlaying) {
+      var width = camera.width * inspectionZoomFactor;
+      var height = camera.height * inspectionZoomFactor;
+      shown = { x: camera.x + (camera.width - width) / 2 + panOffset.x, y: camera.y + (camera.height - height) / 2 + panOffset.y, width: width, height: height };
+    } else if (returningFrom) {
+      var easeProgress = (performance.now() - returningFrom.startedAt) / FOLLOW_EASE_MS;
+      if (easeProgress >= 1) returningFrom = null;
+      else {
+        shown = blendCamera(returningFrom.camera, camera, easeInOut(Math.max(0, easeProgress)));
+        shown.height = shown.width * stageAspectNow();
+      }
+    }
+    lastShownCamera = shown;
+    return shown;
+  }
+  document.getElementById("intro-skip").addEventListener("click", skipIntro);
+
+  function setUpActs() {
+    var display = "Oswald, 'Arial Narrow', sans-serif";
+    // "We are here": the 2027 line is the present, where every future on the sheet is still open.
+    nowMark = createSvgElement("g", { transform: "translate(" + (WORLD_WIDTH / 2) + " " + NOW_LINE_PIXELS + ")" }, layers.marks);
+    createSvgElement("circle", { cx: 0, cy: 0, r: 9, fill: RED_COLOR }, nowMark);
+    addText(nowMark, "WE ARE HERE", { x: 0, y: -22, "text-anchor": "middle", "font-family": display, "font-size": "64", "font-weight": "600", "letter-spacing": "4", fill: RED_COLOR });
+    addText(nowMark, "THE END OF " + (FUTURE_START_YEAR - 1) + " · ABOVE, WHAT HAS HAPPENED · BELOW, WHAT MIGHT", { x: 0, y: 34, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "15", "font-weight": "600", "letter-spacing": "3", fill: RED_COLOR });
+    buildFourActs();
+    buildActStrip();
+    showActTransport(true);
+    setPaceRange(0.3, 5, 1);
+    document.body.classList.add("four-acts");
+    hideActsDressing();
+    applyViewerPanels();
   }
 
   // ── Playback: loops forever ───────────────────────────────────────────────
@@ -2356,7 +3308,7 @@
     } else {
       currentBeat = ((beatPosition % totalBeats) + totalBeats) % totalBeats;
     }
-    updateTimeline();
+    if (!isActs()) updateTimeline();
     render(currentBeat);
   }
   // Sounds play only while the sequence plays forward, for the cues crossed since the last frame.
@@ -2365,6 +3317,7 @@
     return all.filter(function (span) { return span.start + span.length > fromBeat && span.start <= toBeat; });
   }
   function cuesBetween(fromBeat, toBeat) {
+    if (isActs()) return actsCuesBetween(fromBeat, toBeat);
     var crossed = [];
     spansBetween(fromBeat, toBeat).forEach(function (span) {
       span.cues.forEach(function (cue) { if (cue.beat > fromBeat && cue.beat <= toBeat) crossed.push(cue); });
@@ -2375,10 +3328,12 @@
     if (!window.HistorySound || !window.HistorySound.isEnabled()) return;
     var crossed = toBeat >= fromBeat ? cuesBetween(fromBeat, toBeat) : cuesBetween(fromBeat, totalBeats).concat(cuesBetween(-1, toBeat));
     crossed.slice(-6).forEach(function (cue) {
-      if (cue.position === undefined && cue.kind !== "ending") return;
-      var delaySeconds = Math.max(0, (cue.beat - fromBeat) / Math.max(0.05, eventsPerSecond)) * 0.25;
+      if (cue.position === undefined && cue.kind !== "ending" && cue.kind !== "decision") return;
+      var delaySeconds = Math.max(0, (cue.beat - fromBeat) / Math.max(0.05, rateAt(cue.beat))) * 0.25;
       var tone = darknessOf(cue.nodeId ? prologueNodeById[cue.nodeId] || unionNode(cue.nodeId) : null);
-      if (cue.kind === "tech") window.HistorySound.technology(cue.position, delaySeconds, { darkness: tone.darkness, impact: tone.impact });
+      if (cue.kind === "trace") window.HistorySound.technology(cue.position, delaySeconds, { darkness: cue.darkness || 0, impact: cue.chordImpact || 0 });
+      else if (cue.kind === "decision") window.HistorySound.decision(delaySeconds);
+      else if (cue.kind === "tech") window.HistorySound.technology(cue.position, delaySeconds, { darkness: tone.darkness, impact: tone.impact });
       else if (cue.kind === "event") {
         window.HistorySound.event(cue.position, { isNew: cue.isNew, isDivergence: cue.isDivergence, darkness: tone.darkness, isCatastrophe: tone.isCatastrophe, urgency: tone.urgency, impact: tone.impact }, delaySeconds);
       }
@@ -2389,7 +3344,7 @@
     if (!isPlaying) return;
     if (lastFrameStamp !== null) {
       var beatBefore = currentBeat;
-      setBeat(currentBeat + eventsPerSecond * Math.min(0.25, (stamp - lastFrameStamp) / 1000));
+      setBeat(currentBeat + rateAt(currentBeat) * Math.min(0.25, (stamp - lastFrameStamp) / 1000));
       playCues(beatBefore, currentBeat);
       // Interventions: at the end of what is built so far, stop for the viewer's choice.
       if (interventionMode && currentBeat >= totalBeats - 1e-6) { pause(); showInterventionStop(); return; }
@@ -2397,7 +3352,7 @@
     lastFrameStamp = stamp;
     requestAnimationFrame(frame);
   }
-  function leaveOverview() { if (overviewMode) { overviewMode = false; overlay.hidden = true; } }
+  function leaveOverview() { if (overviewMode) { overviewMode = false; overlay.hidden = true; document.body.classList.remove("on-cover"); if (isActs()) applyViewerPanels(); } }
   function play() {
     if (interventionMode && (!intervention || !choicePanel.hidden)) return;
     endInspection();
@@ -2432,18 +3387,19 @@
   function startInspection() {
     pause();
     isInspecting = true;
-    setPanelsHidden(false);
+    if (isActs()) applyViewerPanels(); else setPanelsHidden(false);
     document.body.classList.add("inspecting");
     inquireUnderPointer();
   }
   function endInspection() {
+    if (isActs() && lastShownCamera && (panOffset.x || panOffset.y || inspectionZoomFactor !== 1)) returningFrom = { camera: lastShownCamera, startedAt: performance.now() };
     panOffset = { x: 0, y: 0 };
     inspectionZoomFactor = 1;
     inquiredNodeId = null;
     if (!isInspecting) return;
     isInspecting = false;
     document.body.classList.remove("inspecting");
-    setPanelsHidden(true);
+    if (isActs()) applyViewerPanels(); else setPanelsHidden(true);
   }
   function canLookAround() { return !overviewMode && !interventionMode; }
   // Zooms by zoomChange (below 1 is closer), keeping the sheet's point under the given screen point where it is.
@@ -2463,11 +3419,12 @@
     inspectionZoomFactor = newZoomFactor;
     render(currentBeat);
   }
-  function canZoomOrPan() { return isInspecting && !isPlaying && canLookAround(); }
+  function canZoomOrPan() { return isActs() ? !overviewMode : isInspecting && !isPlaying && canLookAround(); }
   // A touchpad pinch arrives as a wheel event with the control key held; a mouse wheel as plain vertical travel.
   stageElement.addEventListener("wheel", function (wheelEvent) {
     if (!canZoomOrPan()) return;
     wheelEvent.preventDefault();
+    if (isPlaying) startInspection();
     var travelPixels = wheelEvent.deltaY * (wheelEvent.deltaMode === 1 ? 33 : wheelEvent.deltaMode === 2 ? stageElement.clientHeight : 1);
     // A sideways two-finger swipe on a touchpad pans rather than zooms.
     if (!wheelEvent.ctrlKey && Math.abs(wheelEvent.deltaX) > Math.abs(wheelEvent.deltaY)) {
@@ -2504,6 +3461,7 @@
     lastPointerPosition = { x: pointerEvent.clientX, y: pointerEvent.clientY };
     activePointers[pointerEvent.pointerId] = { x: pointerEvent.clientX, y: pointerEvent.clientY };
     if (Object.keys(activePointers).length === 2 && canZoomOrPan()) {
+      if (isPlaying) startInspection();
       pinchState = pinchMeasure();
       didDrag = true;
     }
@@ -2527,11 +3485,13 @@
       render(currentBeat);
       return;
     }
-    if (!dragStart || isPlaying || !canLookAround()) return;
+    if (!dragStart || (isPlaying && !isActs()) || !canLookAround()) return;
     var movedX = pointerEvent.clientX - dragStart.x;
     var movedY = pointerEvent.clientY - dragStart.y;
     if (!didDrag && Math.hypot(movedX, movedY) < DRAG_THRESHOLD_PIXELS) return;
     if (!didDrag) {
+      // Dragging while the acts play pauses them.
+      if (isPlaying) startInspection();
       didDrag = true;
       var selection = window.getSelection ? window.getSelection() : null;
       if (selection) selection.removeAllRanges();
@@ -2552,6 +3512,10 @@
   stageElement.addEventListener("click", function () {
     if (didDrag) { didDrag = false; return; }
     if (!canLookAround()) return;
+    if (isActs()) {
+      if (!document.body.classList.contains("intro-playing")) toggleViewerPanels();
+      return;
+    }
     if (isPlaying) startInspection();
     else play();
   });
@@ -2663,6 +3627,28 @@
   // while the viewer looks around (a click on the sheet, or Space, pauses) and go again when play resumes.
   // ?panels=shown keeps them shown, for screenshots and checks.
   var panelsAlwaysShown = new URLSearchParams(location.search).get("panels") === "shown";
+  // In the four acts a click on the sheet (or H) puts the floating panels away and another brings them back; the
+  // transport (play, the timeline, pace) always stays. The tally belongs to the last act: it comes up by itself when
+  // that act begins, even with the panels put away, and goes when it ends.
+  var viewerHidesPanels = new URLSearchParams(location.search).get("panels") === "hidden";
+  var isInLastAct = false;
+  var tallyShowsAlone = false;
+  function applyViewerPanels() {
+    setPanelsHidden(overviewMode);
+    document.body.classList.toggle("panels-away", viewerHidesPanels && !overviewMode);
+    document.body.classList.toggle("tally-away", !isInLastAct || (viewerHidesPanels && !tallyShowsAlone));
+  }
+  function toggleViewerPanels() {
+    viewerHidesPanels = !viewerHidesPanels;
+    tallyShowsAlone = false;
+    applyViewerPanels();
+  }
+  function showTallyInLastAct(isLast) {
+    if (isLast === isInLastAct) return;
+    isInLastAct = isLast;
+    tallyShowsAlone = isLast;
+    applyViewerPanels();
+  }
   function setPanelsHidden(hidden) {
     document.body.classList.toggle("ui-hidden", hidden && !panelsAlwaysShown);
   }
@@ -2673,7 +3659,7 @@
     if (overviewMode && totalBeats && !coverIsBaked) resetCover();
   });
 
-  // Sound on or off, beside the panel button so it stays reachable while the panels are hidden (or the M key).
+  // Sound on or off, at the top right, always reachable (or the M key).
   var soundToggle = document.getElementById("sound-toggle");
   function setSoundEnabled(isEnabled) {
     if (!window.HistorySound) return;
@@ -2686,7 +3672,14 @@
 
   function updatePace() {
     eventsPerSecond = Number(paceInput.value);
-    paceOutput.textContent = eventsPerSecond.toFixed(1) + " events/s";
+    paceOutput.textContent = isActs() ? eventsPerSecond.toFixed(1) + "×" : eventsPerSecond.toFixed(1) + " events/s";
+    paceInput.style.setProperty("--fill", (100 * (Number(paceInput.value) - Number(paceInput.min)) / (Number(paceInput.max) - Number(paceInput.min))).toFixed(2) + "%");
+  }
+  function setPaceRange(minimum, maximum, value) {
+    paceInput.min = String(minimum);
+    paceInput.max = String(maximum);
+    paceInput.value = String(value);
+    updatePace();
   }
 
   playButton.addEventListener("click", function () { if (isPlaying) pause(); else play(); });
@@ -2705,6 +3698,7 @@
   // The corner button: in the Glimpses it opens the Interventions mode at any moment; there it reopens the role picker.
   document.getElementById("intervene-button").addEventListener("click", function () {
     if (interventionMode && interventionData) { pause(); showRolePicker(); return; }
+    glimpsesBeatLeft = overviewMode ? 0 : currentBeat;
     enterFullScreen();
     enterInterventions();
   });
@@ -2713,7 +3707,7 @@
   // otherwise be pressed by it). Only a field for typing keeps its spaces.
   function isTypingField(element) {
     if (!element) return false;
-    if (element.isContentEditable || element.tagName === "TEXTAREA") return true;
+    if (element.isContentEditable || element.tagName === "TEXTAREA" || element.tagName === "SELECT") return true;
     return element.tagName === "INPUT" && ["range", "checkbox", "radio", "button", "submit"].indexOf(element.type) < 0;
   }
   window.addEventListener("keydown", function (keyEvent) {
@@ -2731,8 +3725,13 @@
     keyEvent.stopPropagation();
   }, true);
   document.addEventListener("keydown", function (keyEvent) {
-    var plainKey = !keyEvent.ctrlKey && !keyEvent.metaKey && !keyEvent.altKey && keyEvent.target.tagName !== "INPUT";
+    var plainKey = !keyEvent.ctrlKey && !keyEvent.metaKey && !keyEvent.altKey && ["INPUT", "SELECT"].indexOf(keyEvent.target.tagName) < 0;
     if (keyEvent.code === "KeyM" && plainKey) setSoundEnabled(!window.HistorySound.isEnabled());
+    if (isActs()) {
+      if (plainKey && keyEvent.code === "KeyH") toggleViewerPanels();
+      if (plainKey && choicePanel.hidden && (keyEvent.code === "ArrowLeft" || keyEvent.code === "ArrowRight")) jumpToFourAct(fourActAt(currentBeat).index + (keyEvent.code === "ArrowRight" ? 1 : -1));
+      return;
+    }
     if ((keyEvent.code === "ArrowLeft" || keyEvent.code === "ArrowRight") && plainKey && choicePanel.hidden) jumpToAct(currentActIndex() + (keyEvent.code === "ArrowRight" ? 1 : -1));
   });
 
@@ -2766,6 +3765,8 @@
     while (element && element !== stageElement && !element.describeNode) element = element.parentNode;
     if (element && element.describeNode) scheduleInquiry(element);
   }
+  // The floating panels' type, as in style.css (--panel-*).
+  var PANEL_TYPE = { headline: "21", body: "11", label: "11" };
   var INQUIRY_CARD_WIDTH_PIXELS = 300;
   var INQUIRY_CARD_PADDING_PIXELS = 16;
   // How long the card takes to fade out (its fade in is in style.css).
@@ -2868,10 +3869,10 @@
     var content = createSvgElement("g", {}, group);
     var text = inquiryTextOf(record.node, record.mark);
     var baselineY = 12;
-    baselineY = addWrappedText(content, text.kicker.toUpperCase(), { "font-family": FONT_FAMILY, "font-size": "10.5", "font-weight": "600", "letter-spacing": "1.5", fill: RED_COLOR }, baselineY, 15) + 9;
-    baselineY = addWrappedText(content, text.headline, { "font-family": FONT_FAMILY, "font-size": "19", "font-weight": "600", "letter-spacing": "0.4", fill: LINE_STRONG_COLOR }, baselineY, 23) + 2;
-    if (text.body) baselineY = addWrappedText(content, text.body, { "font-family": FONT_FAMILY, "font-size": "13.5", "font-weight": "400", fill: "#1f1d1a" }, baselineY, 19.5) + 4;
-    if (text.meta) addWrappedText(content, text.meta, { "font-family": FONT_FAMILY, "font-size": "11.5", "font-weight": "400", fill: LINE_GREY_COLOR }, baselineY, 16);
+    baselineY = addWrappedText(content, capitalizedLabel(text.kicker), { "font-family": FONT_FAMILY, "font-size": PANEL_TYPE.label, "font-weight": "500", "letter-spacing": "0.44", fill: RED_COLOR }, baselineY, 15) + 9;
+    baselineY = addWrappedText(content, text.headline.toUpperCase(), { "font-family": DISPLAY_FAMILY, "font-size": PANEL_TYPE.headline, "font-weight": "500", fill: LINE_STRONG_COLOR }, baselineY, 23) + 2;
+    if (text.body) baselineY = addWrappedText(content, text.body, { "font-family": FONT_FAMILY, "font-size": PANEL_TYPE.body, "font-weight": "500", "letter-spacing": "0.44", fill: "#1f1d1a" }, baselineY, 16) + 4;
+    if (text.meta) addWrappedText(content, text.meta, { "font-family": FONT_FAMILY, "font-size": PANEL_TYPE.body, "font-weight": "500", "letter-spacing": "0.44", fill: LINE_GREY_COLOR }, baselineY, 16);
     var contentBox = content.getBBox();
     backing.setAttribute("x", (contentBox.x - INQUIRY_CARD_PADDING_PIXELS).toFixed(1));
     backing.setAttribute("y", (contentBox.y - INQUIRY_CARD_PADDING_PIXELS).toFixed(1));
@@ -2951,6 +3952,7 @@
     document.body.appendChild(scriptElement);
   }
   var interventionMode = false;
+  var glimpsesTotalBeats = 1;
   var intervention = null;
   var interventionPinnedRecords = null;
   var interventionNodesMerged = false;
@@ -3026,7 +4028,7 @@
       var ruleY = yearToPixels(turningPoint.year) - 4;
       createSvgElement("line", { x1: FIELD_LEFT - 30, x2: FIELD_RIGHT + 30, y1: ruleY, y2: ruleY, stroke: RED_COLOR, "stroke-width": "1.2", "stroke-dasharray": "10 6", opacity: "0.7" }, interventionRules);
       var labelGroup = createSvgElement("g", {}, interventionMarks);
-      var labelText = addText(labelGroup, (turningPoint.year + " · you chose: " + optionTitle(option)).toUpperCase(), { x: 0, y: 0, "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", "letter-spacing": "1.4", fill: RED_COLOR });
+      var labelText = addText(labelGroup, (turningPoint.year + (intervention.role.isIndividual ? " · " : " · you chose: ") + optionTitle(option)).toUpperCase(), { x: 0, y: 0, "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", "letter-spacing": "1.4", fill: RED_COLOR });
       var labelWidth = labelText.getComputedTextLength();
       var labelPlace = freeLabelPlace(labelWidth + 10, ruleY);
       labelText.setAttribute("x", (labelPlace.x + 5).toFixed(1));
@@ -3034,13 +4036,8 @@
       node = option;
     });
   }
-  // An option's name: toward humanity and security on the left, toward development on the right.
-  function optionTitle(option) {
-    var name = option.label + (option.targetName ? " · " + option.targetName : "");
-    if (option.lean === "humanity") return "← " + name;
-    if (option.lean === "development") return name + " →";
-    return name;
-  }
+  // An option's name. Where the action lands (a country, a company) is not named: the role is already known.
+  function optionTitle(option) { return option.label; }
 
   function showChoicePanel(kicker, headline, body, meta, buttons, isCompact, isCentred) {
     choicePanel.classList.toggle("is-centred", Boolean(isCentred));
@@ -3048,7 +4045,7 @@
     // (isCentred "turn") stands in the middle over a lighter veil, the history still faintly behind it.
     document.body.classList.toggle("choosing-apart", isCentred === true);
     document.body.classList.toggle("choosing-turn", isCentred === "turn");
-    document.getElementById("choice-kicker").textContent = kicker;
+    document.getElementById("choice-kicker").textContent = capitalizedLabel(kicker);
     document.getElementById("choice-headline").textContent = headline;
     document.getElementById("choice-body").textContent = body;
     document.getElementById("choice-meta").textContent = meta;
@@ -3102,49 +4099,173 @@
     }
     pause();
     leaveOverview();
+    if (!interventionMode) glimpsesTotalBeats = totalBeats;
     interventionMode = true;
+    if (actsEnabled && fourActs.length) leaveActs();
     document.body.classList.add("interventions");
     document.getElementById("intervene-button").firstChild.textContent = "Roles";
     document.getElementById("intervene-detail").textContent = "choose another role";
     mergeInterventionNodes();
-    showRolePicker();
+    if (viewerBirth || requestedRoleInAddress()) showRolePicker(); else showBirthEntry();
     if (whenReady) whenReady();
   }
-  // The viewer picks a kind of role (a state, a non-state organization, big tech) and is assigned one of its important
-  // roles at random (the pools are set in pipeline/game-roles.mjs from the game's own data).
+  // The viewer picks who to be. An individual only votes: a history is drawn at random from the Glimpses and the votes
+  // change nothing in it. A state, a non-state organization or a corporation is assigned one of that side's important
+  // roles at random (the pools are set in pipeline/game-roles.mjs from the game's own data), names the future it
+  // pursues, and at each turning point chooses what to put first. The choices move the chance of that future (each
+  // leads to a different set of paths), but the chances are not shown while choosing.
   var POOL_DESCRIPTIONS = { state: "a major power", nonstate: "a faith or movement", bigtech: "an AI company" };
   function rolesOfPool(pool) {
     return pool.roleIds.map(function (roleId) { return interventionData.roles.filter(function (role) { return role.roleId === roleId; })[0]; }).filter(Boolean);
   }
+  function requestedRoleInAddress() { return new URLSearchParams(location.search).get("role"); }
+  var MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  // The viewer comes in first: the month and year of their birth, so the sheet can say how old they are in every year.
+  function showBirthEntry() {
+    pause();
+    var today = new Date();
+    var fields = document.createElement("div");
+    fields.className = "birth-fields";
+    // A field to pick one value from a list, drawn in the sheet's own type and colours (the browser's own selection
+    // box cannot be). The field shows the value; pressing it opens the list under it. Returns { value }.
+    function closeBirthLists() {
+      Array.prototype.forEach.call(fields.querySelectorAll(".birth-list"), function (listElement) { listElement.hidden = true; });
+      Array.prototype.forEach.call(fields.querySelectorAll(".birth-value"), function (valueButton) { valueButton.setAttribute("aria-expanded", "false"); });
+    }
+    function addSelect(labelText, entries, chosenValue) {
+      var control = { value: chosenValue ? String(chosenValue) : "" };
+      var fieldElement = document.createElement("div");
+      fieldElement.className = "birth-field";
+      var labelElement = document.createElement("span");
+      labelElement.className = "birth-label";
+      labelElement.textContent = labelText;
+      fieldElement.appendChild(labelElement);
+      var valueButton = document.createElement("button");
+      valueButton.type = "button";
+      valueButton.className = "birth-value";
+      valueButton.setAttribute("aria-haspopup", "listbox");
+      valueButton.setAttribute("aria-expanded", "false");
+      valueButton.setAttribute("aria-label", labelText);
+      fieldElement.appendChild(valueButton);
+      var listElement = document.createElement("div");
+      listElement.className = "birth-list";
+      listElement.setAttribute("role", "listbox");
+      listElement.hidden = true;
+      fieldElement.appendChild(listElement);
+      var allEntries = [{ value: "", text: "—" }].concat(entries);
+      function showValue() {
+        var chosenEntry = allEntries.filter(function (entry) { return String(entry.value) === control.value; })[0] || allEntries[0];
+        valueButton.textContent = chosenEntry.text;
+        Array.prototype.forEach.call(listElement.children, function (optionButton) {
+          var isChosen = optionButton.getAttribute("data-value") === control.value;
+          optionButton.classList.toggle("is-chosen", isChosen);
+          optionButton.setAttribute("aria-selected", isChosen ? "true" : "false");
+        });
+      }
+      allEntries.forEach(function (entry) {
+        var optionButton = document.createElement("button");
+        optionButton.type = "button";
+        optionButton.className = "birth-option";
+        optionButton.setAttribute("role", "option");
+        optionButton.setAttribute("data-value", String(entry.value));
+        optionButton.textContent = entry.text;
+        optionButton.addEventListener("click", function () { control.value = String(entry.value); showValue(); closeBirthLists(); valueButton.focus({ preventScroll: true }); });
+        listElement.appendChild(optionButton);
+      });
+      valueButton.addEventListener("click", function () {
+        var willOpen = listElement.hidden;
+        closeBirthLists();
+        if (!willOpen) return;
+        listElement.hidden = false;
+        valueButton.setAttribute("aria-expanded", "true");
+        var chosenOption = listElement.querySelector(".is-chosen");
+        if (chosenOption) listElement.scrollTop = chosenOption.offsetTop - listElement.clientHeight / 2;
+      });
+      fieldElement.addEventListener("keydown", function (keyEvent) { if (keyEvent.key === "Escape" && !listElement.hidden) { keyEvent.stopPropagation(); closeBirthLists(); valueButton.focus({ preventScroll: true }); } });
+      showValue();
+      fields.appendChild(fieldElement);
+      return control;
+    }
+    // A press anywhere else on the panel closes an open list.
+    choicePanel.addEventListener("click", function closeListsWhenPressedElsewhere(clickEvent) {
+      if (!fields.isConnected) { choicePanel.removeEventListener("click", closeListsWhenPressedElsewhere); return; }
+      if (!clickEvent.target.closest || !clickEvent.target.closest(".birth-field")) closeBirthLists();
+    });
+    var years = [];
+    for (var year = today.getFullYear(); year >= EARLIEST_BIRTH_YEAR; year--) years.push({ value: year, text: String(year) });
+    var yearSelect = addSelect("Year", years, viewerBirth && viewerBirth.year);
+    var monthSelect = addSelect("Month", MONTH_NAMES.map(function (name, monthIndex) { return { value: monthIndex + 1, text: name }; }), viewerBirth && viewerBirth.month);
+    var buttons = [{ title: "Continue", isPrimary: true, onChoose: function () {
+      var birth = { year: Number(yearSelect.value), month: Number(monthSelect.value) };
+      if (!birth.year || !birth.month) { metaElement.textContent = "Choose both a year and a month."; return; }
+      if (birth.year === today.getFullYear() && birth.month > today.getMonth() + 1) { metaElement.textContent = "That month has not come yet."; return; }
+      viewerBirth = birth;
+      showRolePicker();
+    } }, { title: "Skip", onChoose: function () { viewerBirth = null; showRolePicker(); } }, { title: "Back to Glimpses", isQuiet: true, onChoose: backToGlimpses }];
+    showChoicePanel("Interventions", "When were you born?", "The sheet tells you how old you are in every year it reaches.", "Kept on this page only.", buttons, false, true);
+    var metaElement = document.getElementById("choice-meta");
+    var optionsElement = document.getElementById("choice-options");
+    optionsElement.insertBefore(fields, optionsElement.firstChild);
+  }
+  // "In 2028 you are 34. In 2031 you are 37. …", when the birth date is known.
+  function agesAtTurningPointsText() {
+    if (!viewerBirth) return "";
+    return interventionData.turningPointYears.map(function (year) { return "In " + year + " " + ageTextIn(year).replace(/^You/, "you").replace(/^Before/, "before"); }).join(". ") + ". ";
+  }
+  function turningPointYearsText() {
+    var turningPointYears = interventionData.turningPointYears;
+    return turningPointYears.slice(0, -1).join(", ") + " and " + turningPointYears[turningPointYears.length - 1];
+  }
   function showRolePicker() {
     pause();
-    var buttons = interventionData.pools.filter(function (pool) { return rolesOfPool(pool).length; }).map(function (pool) {
-      return {
+    var buttons = [{ title: "Individual", detail: "one person among billions", onChoose: showIndividualIntroduction }];
+    interventionData.pools.filter(function (pool) { return rolesOfPool(pool).length; }).forEach(function (pool) {
+      buttons.push({
         title: pool.name,
         detail: POOL_DESCRIPTIONS[pool.key] || "an important role",
         onChoose: function () { assignRole(pool); },
-      };
+      });
     });
+    buttons.push({ title: viewerBirth ? "Change birth date" : "Add birth date", isQuiet: true, onChoose: showBirthEntry });
     buttons.push({ title: "Back to Glimpses", detail: "watch the histories", isQuiet: true, onChoose: backToGlimpses });
-    showChoicePanel("Interventions", "Who will you be?", "Pick a side. You get one of its roles at random.", "", buttons, false, true);
+    showChoicePanel(viewerBirth ? "Born " + MONTH_NAMES[viewerBirth.month - 1] + " " + viewerBirth.year : "Interventions", "Who will you be?", "An individual votes. A state, a movement or a company acts, and gets one of its side's roles at random.", "", buttons, false, true);
   }
   function assignRole(pool) {
     var poolRoles = rolesOfPool(pool);
-    var assignedRole = poolRoles[Math.floor(Math.random() * poolRoles.length)];
-    var turningPointYears = interventionData.turningPointYears;
+    // ?draw=<role id> makes the draw give that role (when it is of the side picked), for recordings and checks.
+    var requestedDraw = new URLSearchParams(location.search).get("draw");
+    var assignedRole = poolRoles.filter(function (role) { return role.roleId === requestedDraw; })[0] || poolRoles[Math.floor(Math.random() * poolRoles.length)];
     showChoicePanel("Interventions · " + pool.name, "You are " + assignedRole.roleName,
-      "In " + turningPointYears.slice(0, -1).join(", ") + " and " + turningPointYears[turningPointYears.length - 1] + ", choose which way to lean.", "",
+      agesAtTurningPointsText() + "In " + turningPointYearsText() + " you choose what to put first.", "",
       [
-        { title: "Begin", isPrimary: true, onChoose: function () { startIntervention(assignedRole, []); } },
+        { title: "Continue", isPrimary: true, onChoose: function () { showFuturePicker(assignedRole); } },
         { title: "Draw again", onChoose: function () { assignRole(pool); } },
         { title: "Another side", onChoose: showRolePicker },
       ], false, true);
+  }
+
+  // ── The future a role pursues ──
+  // The chances are never shown: the viewer chooses by conviction and learns at the ending whether the future was reached.
+  var PURSUABLE_ENDING_KEYS = ["butlerian_accord", "corporate_dominion", "panopticon_peace", "silicon_ascendancy", "great_collapse"];
+  function showFuturePicker(roleSummary) {
+    pause();
+    var buttons = PURSUABLE_ENDING_KEYS.filter(function (endingKey) { return story.endings[endingKey]; }).map(function (endingKey) {
+      var ending = story.endings[endingKey];
+      return {
+        title: titleCase(ending.label),
+        detail: ending.finale,
+        onChoose: function () { startIntervention(roleSummary, [], null, endingKey); },
+      };
+    });
+    buttons.push({ title: "Another side", isQuiet: true, onChoose: showRolePicker });
+    showChoicePanel("Interventions · " + roleSummary.roleName, "Which future do you pursue?",
+      "Every path ends in one of these five. What you put first can bring the one you want closer; it cannot make it certain.", "", buttons, true, true);
   }
   // A role's branches (interventions/role-<id>.js) load when the role is first chosen; a packed copy carries them inline.
   function loadInterventionRole(roleSummary, whenLoaded) {
     var loadedRoles = window.interventionRoles || {};
     if (loadedRoles[roleSummary.roleId]) { whenLoaded(Object.assign({}, roleSummary, loadedRoles[roleSummary.roleId])); return; }
-    showChoicePanel("Interventions", "Loading " + roleSummary.roleName + "…", "", "", [], false, true);
+    showChoicePanel("Interventions", "Loading…", "", "", [], false, true);
     var scriptElement = document.createElement("script");
     scriptElement.src = "./interventions/role-" + roleSummary.roleId + ".js";
     scriptElement.onload = function () {
@@ -3158,15 +4279,15 @@
   function showRoleUnavailable(roleSummary) {
     showChoicePanel("Interventions", roleSummary.roleName + " is not available", "Its branches (interventions/role-" + roleSummary.roleId + ".js) could not be loaded.", "", [{ title: "Another role", onChoose: showRolePicker }, { title: "Back to Glimpses", onChoose: backToGlimpses }], false, true);
   }
-  function startIntervention(roleSummary, chosenIndexes, whenStarted) {
+  function startIntervention(roleSummary, chosenIndexes, whenStarted, pursuedEnding) {
     loadInterventionRole(roleSummary, function (role) {
-      beginIntervention(role, chosenIndexes);
+      beginIntervention(role, chosenIndexes, pursuedEnding);
       if (whenStarted) whenStarted();
     });
   }
-  function beginIntervention(role, chosenIndexes) {
+  function beginIntervention(role, chosenIndexes, pursuedEnding) {
     hideChoicePanel();
-    intervention = { role: role, chosenIndexes: chosenIndexes.slice() };
+    intervention = { role: role, chosenIndexes: chosenIndexes.slice(), pursuedEnding: pursuedEnding || null };
     histories = [];
     rebuildIntervention();
     setBeat(histories[0].start + 0.001);
@@ -3180,6 +4301,66 @@
     setBeat(resumeBeat);
     play();
   }
+
+  // ── The individual: one person who votes, in a history drawn at random ──
+  // The ballots put to the individual, one at each turning point: policies, never actions.
+  var INDIVIDUAL_BALLOTS = [
+    { question: "Should AI be held back?", choices: [
+      { label: "Vote to restrict AI", description: "Slower adoption; jobs and traditions protected." },
+      { label: "Vote to accelerate AI", description: "Faster adoption, faster disruption." },
+      { label: "Abstain", description: "Leave it to the others." },
+    ] },
+    { question: "A basic income for the people AI displaces?", choices: [
+      { label: "Vote for a wider safety net", description: "Paid for by everyone, every season." },
+      { label: "Vote against it", description: "Keep the money; let people adapt." },
+      { label: "Abstain", description: "Leave it to the others." },
+    ] },
+    { question: "More surveillance, for more safety?", choices: [
+      { label: "Vote for more surveillance", description: "Order kept; privacy spent." },
+      { label: "Vote for less", description: "Privacy kept; order at risk." },
+      { label: "Abstain", description: "Leave it to the others." },
+    ] },
+  ];
+  function showIndividualIntroduction() {
+    pause();
+    showChoicePanel("Interventions · Individual", "You are one person",
+      agesAtTurningPointsText() + "In " + turningPointYearsText() + " you are asked to vote.", "One vote among billions.",
+      [
+        { title: "Begin", isPrimary: true, onChoose: function () { beginIndividual(null); } },
+        { title: "Another side", onChoose: showRolePicker },
+      ], false, true);
+  }
+  // The individual's history is one of the Glimpses, drawn at random and cut at the turning points; whichever way the
+  // vote goes, the same history continues.
+  function individualRoleFrom(iteration) {
+    var turningPointYears = interventionData.turningPointYears.filter(function (year) { return year < iteration.endYear; });
+    function stepsBetween(fromYear, toYear) { return iteration.steps.filter(function (step) { return step.year >= fromYear && step.year < toYear; }); }
+    function situationAt(year) {
+      var sample = iteration.world.filter(function (worldSample) { return worldSample[0] <= year; }).pop() || iteration.world[0];
+      return { date: year, aiRisk: sample[1], globalTension: sample[2] };
+    }
+    // Built from the last period backwards: every choice of a ballot leads to the same continuation.
+    var continuation = { steps: stepsBetween(turningPointYears.length ? turningPointYears[turningPointYears.length - 1] : -Infinity, Infinity), ending: iteration.ending, endYear: iteration.endYear };
+    for (var turningPointIndex = turningPointYears.length - 1; turningPointIndex >= 0; turningPointIndex--) {
+      var ballot = INDIVIDUAL_BALLOTS[turningPointIndex % INDIVIDUAL_BALLOTS.length];
+      var options = ballot.choices.map(function (choice) { return Object.assign({ lean: "vote", category: "Vote" }, choice, continuation); });
+      continuation = {
+        steps: stepsBetween(turningPointIndex ? turningPointYears[turningPointIndex - 1] : -Infinity, turningPointYears[turningPointIndex]),
+        turningPoint: { year: turningPointYears[turningPointIndex], situation: situationAt(turningPointYears[turningPointIndex]), question: ballot.question, options: options },
+      };
+    }
+    return {
+      roleId: "individual", roleName: "An individual", isIndividual: true, seed: iteration.seed, startingTechs: iteration.startingTechs, start: continuation,
+      endingCounts: endingTotals, branchCount: GLIMPSES_HISTORY_COUNT,
+    };
+  }
+  function beginIndividual(requestedSeed) {
+    // ?life=<history seed> gives the individual that history instead of a random one, for recordings and checks.
+    if (!requestedSeed) requestedSeed = Number(new URLSearchParams(location.search).get("life")) || null;
+    var requestedIteration = glimpsesIterations.filter(function (iteration) { return iteration.seed === requestedSeed; })[0];
+    beginIntervention(individualRoleFrom(requestedIteration || glimpsesIterations[Math.floor(Math.random() * glimpsesIterations.length)]), [], null);
+  }
+
   // At the end of what is built so far: the next turning point's options, or the ending.
   function showInterventionStop() {
     var node = currentInterventionNode();
@@ -3189,15 +4370,26 @@
       var turningPointNumber = intervention.chosenIndexes.length + 1;
       var nextYear = interventionData.turningPointYears[turningPointNumber];
       var situation = turningPoint.situation;
+      var situationText = (viewerBirth ? ageTextIn(turningPoint.year) + ". " : "")
+        + (situation.agiProgress !== undefined ? "AGI " + Math.round(situation.agiProgress) + " of 100 · " : "") + "AI risk " + Math.round(situation.aiRisk) + " · tension " + Math.round(situation.globalTension) + ".";
+      if (role.isIndividual) {
+        showChoicePanel(
+          "Winter " + turningPoint.year + " · a vote", turningPoint.question, situationText, "One vote among billions.",
+          turningPoint.options.map(function (option, optionIndex) {
+            return { title: option.label, detail: option.description, onChoose: function () { chooseOption(optionIndex); } };
+          }), false, "turn");
+        return;
+      }
+      var pursuedLabel = intervention.pursuedEnding ? titleCase(story.endings[intervention.pursuedEnding].label) : "";
       showChoicePanel(
         "Winter " + turningPoint.year + " · turning point " + turningPointNumber + " of " + interventionData.turningPointYears.length,
-        role.roleName + ": which way " + (nextYear ? "until " + nextYear : "from now on") + "?",
-        "AGI " + Math.round(situation.agiProgress) + " of 100 · AI risk " + Math.round(situation.aiRisk) + " · tension " + Math.round(situation.globalTension) + ".",
-        "← Humanity & security · Development →",
+        "What do you put first " + (nextYear ? "until " + nextYear : "from now on") + "?",
+        situationText,
+        intervention.pursuedEnding ? "You pursue " + pursuedLabel + "." : "",
         turningPoint.options.map(function (option, optionIndex) {
           return {
             title: optionTitle(option),
-            detail: option.description || option.category,
+            detail: option.category + ". " + (option.description || ""),
             onChoose: function () { chooseOption(optionIndex); },
           };
         }), false, "turn");
@@ -3211,20 +4403,41 @@
       choiceTexts.push(walker.turningPoint.year + ": " + optionTitle(option));
       walker = option;
     });
+    if (role.isIndividual) {
+      showChoicePanel(
+        seasonYearText(node.endYear) + " · the end of your history",
+        titleCase(ending.label),
+        (viewerBirth ? ageTextIn(node.endYear) + ". " : "") + ending.text + " Your finale: " + ending.finale + ".",
+        (choiceTexts.length ? "You voted: " + choiceTexts.join(" · ") + ". " : "") + "Your votes did not change the course of this history; it would have ended the same way without them.",
+        [
+          { title: "Live another life", isPrimary: true, onChoose: function () { beginIndividual(null); } },
+          { title: "Another side", onChoose: showRolePicker },
+          { title: "Back to Glimpses", isQuiet: true, onChoose: backToGlimpses },
+        ], false, true);
+      return;
+    }
     var otherEndings = Object.keys(role.endingCounts).sort(function (first, second) { return role.endingCounts[second] - role.endingCounts[first]; })
       .map(function (endingKey) { return titleCase(story.endings[endingKey].label); });
+    var pursuitText = !intervention.pursuedEnding ? ""
+      : intervention.pursuedEnding === node.ending ? "You pursued this future, and reached it. "
+      : "You pursued " + titleCase(story.endings[intervention.pursuedEnding].label) + ", and did not reach it. ";
     showChoicePanel(
       seasonYearText(node.endYear) + " · the end of your history",
       titleCase(ending.label),
-      ending.text + " Your finale: " + ending.finale + ".",
-      (choiceTexts.length ? "You chose: " + choiceTexts.join(" · ") + ". " : "") + "Other paths end in " + otherEndings.join(", ") + ".",
+      (viewerBirth ? ageTextIn(node.endYear) + ". " : "") + ending.text + " Your finale: " + ending.finale + ".",
+      pursuitText + (choiceTexts.length ? "You chose: " + choiceTexts.join(" · ") + ". " : "") + "Other paths end in " + otherEndings.join(", ") + ".",
       [
-        { title: "Choose again", isPrimary: true, onChoose: function () { beginIntervention(role, []); } },
+        { title: "Choose again", isPrimary: true, onChoose: function () { beginIntervention(role, [], intervention.pursuedEnding); } },
+        { title: "Another future", onChoose: function () { showFuturePicker(role); } },
         { title: "Another side", onChoose: showRolePicker },
         { title: "Back to Glimpses", isQuiet: true, onChoose: backToGlimpses },
       ], false, true);
   }
-  function backToGlimpses() { location.href = location.pathname; }
+  // Back to the Glimpses where they were left when the viewer went to intervene (from the address, at the start of the
+  // sheet), never to the cover; the page reloads, so a birth date given here is forgotten.
+  var glimpsesBeatLeft = 0;
+  function backToGlimpses() { location.href = location.pathname + "?order=" + futuresOrder + (actsEnabledOnReturn() ? "&beat=" + glimpsesBeatLeft.toFixed(3) : "&mode=full&at=" + (glimpsesBeatLeft / Math.max(1, glimpsesTotalBeats)).toFixed(5)); }
+  function actsEnabledOnReturn() { return ["full"].indexOf(new URLSearchParams(location.search).get("mode")) < 0; }
   function playbackStartBeat() { return interventionMode && histories.length ? histories[0].start : 0; }
 
   function start() {
@@ -3234,7 +4447,7 @@
     var arrowLayerNames = ["staticLineage", "staticEdges", "liveEdges"];
     var nodeLayerNames = ["staticBackings", "liveBackings", "staticNodes", "liveNodes"];
     var arrowsOverWords = new URLSearchParams(location.search).get("arrows") === "over";
-    ["paper", "axes", "traces", "cursor"].concat(arrowsOverWords ? nodeLayerNames.concat(arrowLayerNames) : arrowLayerNames.concat(nodeLayerNames)).concat(["proxyEdges", "proxyBackings", "proxyNodes", "marks", "yearLabels", "measure"]).forEach(function (layerName) {
+    ["paper", "axes", "traces", "spines", "cursor"].concat(arrowsOverWords ? nodeLayerNames.concat(arrowLayerNames) : arrowLayerNames.concat(nodeLayerNames)).concat(["proxyEdges", "proxyBackings", "proxyNodes", "marks", "yearLabels", "measure"]).forEach(function (layerName) {
       layers[layerName] = createSvgElement("g", { "class": "layer-" + layerName }, stageElement);
     });
     layers.measure.setAttribute("opacity", "0");
@@ -3245,25 +4458,36 @@
     Object.keys(staticRecords).forEach(function (nodeId) { attachHover(staticRecords[nodeId].group, staticRecords[nodeId].node, staticRecords[nodeId].mark); });
     divergenceMark = createSvgElement("g", {}, layers.marks);
     createSvgElement("path", { d: "M-7 -6 L7 -6 L0 3 Z", fill: RED_COLOR }, divergenceMark);
-    addText(divergenceMark, "HISTORY DIVERGES HERE", { x: 0, y: -12, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": "13", "font-weight": "600", "letter-spacing": "2", fill: RED_COLOR });
+    addText(divergenceMark, "HISTORY DIVERGES HERE", { x: 0, y: -12, "text-anchor": "middle", "font-family": FONT_FAMILY, "font-size": TYPE.divergence, "font-weight": "600", "letter-spacing": "1.5", fill: RED_COLOR });
     buildHistories();
     buildActs();
+    if (actsEnabled) setUpActs(); else showActTransport(false);
     updatePace();
-    document.getElementById("masthead-text").textContent = "Futures played by THE LAST DAY OF AIs. The real past to " + (FUTURE_START_YEAR - 1) + ", then simulated futures, each drawn at the years it happened, on one sheet after Alfred H. Barr, Jr.'s 1936 chart.";
-    document.getElementById("footnote").textContent = "Above the red " + FUTURE_START_YEAR + " line is the real past: real technologies at the year they first appeared, with who made them, and real events. Below it, every history is a full game from the simulation's engine, one season a turn from the winter of " + FUTURE_START_YEAR + ", with every actor, the player's seat included, played by the game's own bot and no choices scripted. Each history's events sit at the season they happened in that history; when it ends, its path stays as a faint trace." + (HAS_STARTING_STRIP ? " The strip just below the line holds technologies the game gives actors at the start." : "") + " Each history starts from a new seed. The sequence loops.";
+    document.getElementById("masthead-text").textContent = mastheadSentence();
+    document.getElementById("footnote").textContent = footnoteSentence();
+    document.getElementById("controls-note").textContent = controlsSentence();
     var params = new URLSearchParams(location.search);
     if (params.get("bake") === "cover") { bakeCover(); return; }
     if (params.get("mode") === "interventions") {
       setBeat(0);
       enterInterventions(function () {
-        var requestedRole = interventionData.roles.filter(function (role) { return role.roleId === params.get("role"); })[0];
-        if (!requestedRole) return;
-        startIntervention(requestedRole, (params.get("path") || "").split("").filter(Boolean).map(function (digit) { return Number(digit) - 1; }), function () {
+        // ?role=<id>&pursue=<ending>&path=<option numbers>&at=<share>; ?role=individual&seed=<history seed>.
+        var requestedPath = (params.get("path") || "").split("").filter(Boolean).map(function (digit) { return Number(digit) - 1; });
+        function showRequestedMoment() {
           pause();
           var requestedShare = params.get("at") === null ? 0 : Number(params.get("at"));
           setBeat(playbackStartBeat() + (totalBeats - playbackStartBeat()) * requestedShare);
           if (currentBeat >= totalBeats - 1e-6) showInterventionStop();
-        });
+        }
+        if (params.get("role") === "individual") {
+          beginIndividual(Number(params.get("seed")));
+          requestedPath.forEach(chooseOption);
+          showRequestedMoment();
+          return;
+        }
+        var requestedRole = interventionData.roles.filter(function (role) { return role.roleId === params.get("role"); })[0];
+        if (!requestedRole) return;
+        startIntervention(requestedRole, requestedPath, showRequestedMoment, params.get("pursue"));
       });
       return;
     }
@@ -3272,10 +4496,44 @@
     else setBeat(0);
     // ?inquire=<node id> (with ?at=) opens looking around with that node inquired, for screenshots and checks.
     if (requestedPosition !== null && params.get("inquire")) { startInspection(); inquiredNodeId = params.get("inquire"); render(currentBeat); }
+    // ?beat=120 opens at that beat of the four acts; ?autoplay=1 starts without a click, for an unattended screen.
+    if (actsEnabled && params.get("beat") !== null) { leaveOverview(); setBeat(Math.max(0.001, Number(params.get("beat")))); }
+    // A return from the Interventions leaves a plain address behind, so a reload opens on the cover again.
+    if (params.get("beat") !== null || (params.get("at") !== null && !params.get("inquire"))) window.history.replaceState(null, "", location.pathname);
+    if (params.get("autoplay") === "1") { setBeat(0.001); play(); }
+    window.historyActs = fourActs.map(function (act) { return { name: act.name, start: act.start, length: act.length, steps: act.steps.map(function (step) { return { kind: step.kind, start: step.start, length: step.length, nodeId: step.nodeId }; }) }; });
     startCover();
     setTimeout(layOutInBackground, 50);
   }
 
+  // Where playback stands, for recordings and checks (qa/record.mjs).
+  window.historyPlayback = function () { return { beat: currentBeat, totalBeats: totalBeats, isPlaying: isPlaying }; };
+  // A still picture of one history, complete: playback stops at the history's last moment, and the stretch of the
+  // sheet it covers (from the top of the real past to below its ending) is returned, in the sheet's own units. Then
+  // historyStillView(camera) fixes the view on any stretch.
+  window.historyStill = function (historyIndex) {
+    pause();
+    stillKeepsMainColours = true;
+    var history = histories[historyIndex];
+    // The last moment at which the playback is still telling this history (in the acts, their own beats).
+    var lastBeatOfHistory = 0;
+    for (var beatPosition = 0; beatPosition < totalBeats; beatPosition += 0.05) {
+      var tellingSpan = isActs() ? stepOfActs(beatPosition).span : spanAt(beatPosition);
+      if (tellingSpan === history) lastBeatOfHistory = beatPosition;
+    }
+    setBeat(lastBeatOfHistory);
+    return { left: 0, right: WORLD_WIDTH, top: headerTopPixels - 60, bottom: yearToPixels(history.iteration.endYear) + 340, seed: history.iteration.seed, ending: history.iteration.ending,
+      // Where the sheet itself ends: under the latest ending of all the histories.
+      sheetBottom: yearToPixels(Math.max.apply(null, histories.map(function (anyHistory) { return anyHistory.iteration.endYear; }))) + 340, historyCount: histories.length };
+  };
+  // With showsEveryTrace, the faint traces of all the histories are laid under the one being shown.
+  window.historyStillView = function (camera, showsEveryTrace) {
+    stillCamera = camera;
+    render(currentBeat);
+    // A history's trace exists only once its layout has been worked out.
+    if (showsEveryTrace) histories.forEach(function (anyHistory) { ensureLayout(anyHistory); });
+    if (showsEveryTrace) traceElements.forEach(function (traceElement) { if (traceElement) traceElement.style.display = ""; });
+  };
   var fontsReady = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
   fontsReady.then(start);
 })();

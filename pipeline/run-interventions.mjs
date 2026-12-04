@@ -1,8 +1,8 @@
 // Branching histories for the Interventions mode. For every role in the three pools the viewer is assigned from
 // (game-roles.mjs: the major states, the largest non-state organizations, the AI firms), one game is played
 // by the game's own bot to the first turning point. There the role's options are read from the game itself: the actions
-// available to that role at that moment, sorted onto one axis (toward humanity and security, or toward development)
-// and ranked by the bot's own estimate of their value per cost: the best of each side, and staying the course between. Each option becomes the role's priority until the next turning point (performed first
+// available to that role at that moment, sorted into four leanings (humanity and security, development, power and
+// wealth, idealism) and ranked by the bot's own estimate of their value per cost: the best of each leaning. Each option becomes the role's priority until the next turning point (performed first
 // whenever the role acts, the bot plays the rest of the role's turn); the game is copied and played once per option,
 // and so on at each turning point. After the last one each branch is played to its ending.
 // Usage: node run-interventions.mjs <gameDirectory> <outputDirectory> [firstSeed]
@@ -17,18 +17,28 @@ import { turnsUntilLastSimulatedYear, keepWorldGoingWhenSeatFalls } from './game
 
 // The years at which the viewer chooses, and how many options each choice offers.
 export const TURNING_POINT_YEARS = [2028, 2031, 2035];
-// The choice is a move along one axis. Wars, covert operations, violence and market moves stay with the bot.
-// Each action that can be a choice, by the side it leans to.
+// The choice is a matter of conviction: what the role puts first. Four leanings, each with the actions of the game
+// that express it. Wars, covert operations, violence and moves against a named rival stay with the bot.
 export const OPTION_LEANS = [
   { lean: 'humanity', name: 'Humanity & security', actionIds: [
-    'restrict_ai', 'ai_safety_treaty', 'export_controls', 'raise_welfare', 'retraining_program', 'regulate_corporation', 'preserve_culture',
+    'restrict_ai', 'ai_safety_treaty', 'raise_welfare', 'retraining_program', 'regulate_corporation', 'invest_education',
     'fund_social_program',
-    'protest', 'lobby', 'charity',
+    'charity',
   ] },
   { lean: 'development', name: 'Development', actionIds: [
     'accelerate_ai', 'fund_research', 'automate_economy', 'invest_infrastructure',
-    'research_sprint', 'build_datacenter', 'open_source_release', 'ai_companions', 'lobby_government', 'media_campaign',
+    'research_sprint', 'build_datacenter', 'ai_companions',
     'acquire_tech',
+  ] },
+  { lean: 'power', name: 'Power & wealth', actionIds: [
+    'expand_surveillance', 'restrict_internet', 'propaganda', 'crackdown', 'purge', 'seize_total_control', 'build_military', 'nationalize_corporation', 'ban_movement', 'cut_welfare',
+    'expand_market', 'acquire_rival', 'lobby_government', 'private_army',
+    'recruit',
+  ] },
+  { lean: 'idealism', name: 'Idealism', actionIds: [
+    'political_reform', 'democratic_opening', 'controlled_thaw', 'open_internet', 'reduce_surveillance', 'national_address', 'preserve_culture',
+    'open_source_release', 'media_campaign',
+    'media_outreach', 'protest', 'lobby',
   ] },
 ];
 function leanOfAction(actionId) {
@@ -74,8 +84,7 @@ async function runRole(roleId, seed) {
 
   function plainName(world, actorId) { return engine.displayName(world, actorId).replace(/^[^\p{L}\p{N}]+/u, '').trim(); }
 
-  // The role's options now, left to right: its best move toward humanity and security, staying the course (the bot
-  // plays the role as it would), its best move toward development. A side with nothing open is left out.
+  // The role's options now: its best move of each leaning. A leaning with nothing open is left out.
   function optionsAt(world) {
     const evaluationWorld = JSON.parse(JSON.stringify(world));
     const bestByAction = {};
@@ -94,12 +103,13 @@ async function runRole(roleId, seed) {
         targetId: isSelf ? null : candidate.targetId, targetName: isSelf ? null : plainName(world, candidate.targetId), cost: candidate.cost,
       };
     }
-    const bestTowardHumanity = ranked.find(function (candidate) { return leanOfAction(candidate.action.id).lean === 'humanity'; });
-    const bestTowardDevelopment = ranked.find(function (candidate) { return leanOfAction(candidate.action.id).lean === 'development'; });
     const options = [];
-    if (bestTowardHumanity) options.push(optionOf(bestTowardHumanity));
-    options.push({ actionId: null, label: 'Stay the Course', lean: 'steady', category: 'As you are', targetId: null, targetName: null, cost: 0 });
-    if (bestTowardDevelopment) options.push(optionOf(bestTowardDevelopment));
+    for (const side of OPTION_LEANS) {
+      const bestOfLean = ranked.find(function (candidate) { return leanOfAction(candidate.action.id).lean === side.lean; });
+      if (bestOfLean) options.push(optionOf(bestOfLean));
+    }
+    // Staying the course (the bot plays the role as it would) is offered only when fewer than two leanings are open.
+    if (options.length < 2) options.push({ actionId: null, label: 'Stay the Course', lean: 'steady', category: 'As you are', targetId: null, targetName: null, cost: 0 });
     return options;
   }
 

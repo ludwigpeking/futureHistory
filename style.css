@@ -145,6 +145,14 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
   font-family: var(--font-chart); font-size: clamp(22px, 2.4vw, 34px); font-weight: 600; letter-spacing: 0.08em; color: var(--barr-red);
   font-variant-numeric: tabular-nums; pointer-events: none;
 }
+/* The viewer's age in that year, just under the line. */
+.age-stamp {
+  position: fixed; z-index: 1; right: calc(var(--gutter) + 6px); top: calc(50% - 64px); line-height: 1;
+  font-family: var(--font-chart); font-size: 14px; font-weight: 500; letter-spacing: 0.04em; color: var(--barr-red); pointer-events: none;
+}
+.birth-fields { flex-basis: 100%; display: flex; justify-content: center; gap: 32px; margin: 8px 0 10px; }
+.birth-fields label { display: grid; gap: 4px; text-align: left; font-size: 11px; font-weight: 500; letter-spacing: 0.04em; color: var(--barr-red); }
+.birth-fields select { font: inherit; font-size: 16px; color: var(--ink); background: transparent; border: 0; border-bottom: 1px solid var(--ink); border-radius: 0; padding: 4px 0; min-width: 120px; cursor: pointer; }
 /* The cursor: a red line fixed across the screen just under the year stamp, where the row being told settles. */
 .cursor-line { position: fixed; z-index: 1; left: 0; right: 0; top: calc(50% - 74px); height: 1.6px; background: var(--barr-red); opacity: 0.55; pointer-events: none; }
 /* The node being told and its direct parents: black lettering, fading in and out, no glow. */
@@ -165,6 +173,8 @@ body.ui-hidden .corner-button:hover, body.ui-hidden .corner-button:focus-visible
   color: var(--ink); background: transparent; border: 0; padding: 6px 4px; cursor: pointer;
   display: grid; gap: 1px; justify-items: end;
 }
+/* Intervene appears once the viewer has entered, not on the cover. */
+body.on-cover .intervene-button { display: none; }
 .intervene-button span { font-size: 10px; font-weight: 400; letter-spacing: 0.1em; color: var(--ink-muted); }
 .intervene-button:hover, .intervene-button:hover span { color: var(--barr-red); }
 .intervene-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
@@ -239,6 +249,9 @@ body.choosing-apart::before {
    ink turns light: words, arcs, arrows, heads and traces; red stays red. */
 .sheet-fill { fill: var(--sheet, #d9d2c2); }
 #stage text, #stage tspan { transition: fill 0.6s ease; }
+/* The Great Collapse: the words and lines darken with the paper until nothing drawn on the sheet shows (app.js,
+   collapseDarknessAt). The interface is outside the sheet and stays. */
+#stage > g:not(.layer-measure) { opacity: calc(1 - var(--collapse-darkness, 0)); }
 body.sheet-dark { --ink: #ece6d8; --ink-muted: #b9b2a2; }
 body.sheet-dark .layer-staticNodes text, body.sheet-dark .layer-liveNodes text, body.sheet-dark .layer-proxyNodes text { fill: #b9b2a2; }
 body.sheet-dark #stage .is-highlighted text, body.sheet-dark #stage .is-highlighted tspan { fill: #ffffff; }
@@ -272,3 +285,135 @@ body.choosing-turn .choice-panel { width: min(900px, calc(100vw - 2 * var(--gutt
 body.choosing-turn .choice-options { flex-wrap: nowrap; }
 body.choosing-turn .choice-options button { flex: 1 1 0; min-width: 0; }
 @media (max-width: 640px) { body.choosing-turn .choice-options { flex-wrap: wrap; } body.choosing-turn .choice-options button { flex-basis: 100%; } }
+
+/* ══ Four acts ══════════════════════════════════════════════════════════════ */
+/* A wash of the sheet's paper at the foot of the window, so the controls read over the chart without a box. */
+body.four-acts::after {
+  content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: 132px; z-index: 1; pointer-events: none;
+  background: linear-gradient(to top, color-mix(in srgb, var(--sheet) 94%, transparent) 0%, color-mix(in srgb, var(--sheet) 72%, transparent) 42%, transparent 100%);
+  transition: opacity 0.25s ease;
+}
+body.four-acts.ui-hidden::after { opacity: 0; }
+body.four-acts #stage { cursor: grab; }
+body.four-acts.panning #stage, body.four-acts.panning #stage * { cursor: grabbing !important; }
+body.four-acts .corner-button { box-sizing: border-box; text-align: center; white-space: nowrap; }
+body.four-acts #sound-toggle { width: 100px; }
+/* A click on the sheet puts the floating panels away; the transport stays. The tally is the last act's. */
+.masthead, .tally-card, .caption-card { transition: opacity 0.25s ease, visibility 0.25s; }
+body.four-acts.panels-away:not(.intro-playing) .masthead, body.four-acts.panels-away .caption-card, body.four-acts.tally-away .tally-card { opacity: 0; visibility: hidden; }
+body.four-acts .tally-card { top: 72px; }
+body.four-acts.intro-playing .masthead h1 { font-size: clamp(30px, 4.6vw, 54px); }
+body.four-acts .bottom-stack { gap: 22px; }
+
+.transport .pace-head { display: flex; gap: 8px; align-items: baseline; }
+body.four-acts:not(.ui-hidden) .transport { background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+body.four-acts .transport { position: relative; align-items: flex-end; padding: 4px 2px; gap: 8px 22px; }
+body.four-acts .transport button { color: var(--ink-muted); letter-spacing: 0.1em; padding: 5px 0 3px; white-space: nowrap; border-bottom: 1.5px solid transparent; }
+body.four-acts .transport button:hover { color: var(--ink); }
+body.four-acts .transport #play-button { box-sizing: border-box; width: 92px; text-align: center; color: var(--ink); border: 1px solid var(--ink); padding: 5px 14px 4px; margin-bottom: 1px; }
+/* One timeline: act names above it at the points where their acts begin, the line below. */
+.act-strip { flex: 1 1 420px; min-width: 0; display: grid; grid-template-rows: 22px 16px; }
+.timeline-labels { position: relative; }
+body.four-acts .timeline-labels .act-label { position: absolute; bottom: 0; padding: 0 0 2px; line-height: 18px; }
+body.four-acts .timeline-labels .act-label.current { color: var(--barr-red); font-weight: 600; }
+body.sheet-dark .timeline-bar::before { background: rgba(236, 230, 216, 0.35); }
+body.sheet-dark .timeline-tick { background: rgba(236, 230, 216, 0.6); }
+/* Pace has the same two rows, so its label lines up with the names and its slider with the line. */
+body.four-acts .transport .pace { display: grid; grid-template-rows: 22px 16px; gap: 0; width: 130px; font-size: 12.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-muted); }
+body.four-acts .transport .pace .pace-head { justify-content: space-between; align-items: flex-end; line-height: 18px; padding-bottom: 2px; }
+body.four-acts .transport .pace output { min-width: 0; }
+body.four-acts .transport input[type="range"] { --fill: 0%; width: 100%; height: 16px; margin: 0; background: transparent; cursor: pointer; -webkit-appearance: none; appearance: none; }
+body.four-acts .transport input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(to right, var(--ink) var(--fill), rgba(127, 122, 112, 0.45) var(--fill)); }
+body.four-acts .transport input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 11px; height: 11px; margin-top: -4.5px; border: 0; border-radius: 50%; background: var(--ink); }
+body.four-acts .transport input[type="range"]::-moz-range-track { height: 2px; background: rgba(127, 122, 112, 0.45); }
+body.four-acts .transport input[type="range"]::-moz-range-progress { height: 2px; background: var(--ink); }
+body.four-acts .transport input[type="range"]::-moz-range-thumb { width: 11px; height: 11px; border: 0; border-radius: 50%; background: var(--ink); }
+
+/* The intro: the title panel types itself in the middle of the window, then docks into the corner (renderIntro). */
+body.intro-playing .masthead { visibility: visible; }
+body.ui-hidden.intro-playing .masthead { opacity: 1; }
+body.intro-playing .caption-card, body.intro-playing .tally-card { opacity: 0; visibility: hidden; }
+body.intro-playing .masthead {
+  top: max(32px, calc(50vh - 270px)); left: 50%; transform: translateX(-50%);
+  width: min(680px, calc(100vw - 2 * var(--gutter))); box-sizing: border-box; padding: 26px 30px 54px; gap: 8px;
+}
+body.intro-playing .masthead h1 { font-size: clamp(30px, 4.6vw, 54px); }
+body.intro-playing .masthead p#masthead-text { display: block; font-size: 17px; }
+body.intro-playing .masthead .footnote { font-size: 14.5px; transition: opacity 0.2s linear; }
+body.intro-playing .masthead .about summary { font-size: 12px; }
+.masthead .controls-note { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--panel-rule); }
+.typing::after { content: ""; display: inline-block; width: 0.08em; min-width: 2px; height: 0.9em; margin-left: 2px; vertical-align: -0.08em; background: var(--barr-red); animation: caret-blink 0.9s steps(1) infinite; }
+@keyframes caret-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .typing::after { animation: none; } }
+.intro-skip {
+  display: none; position: absolute; bottom: 18px; right: 26px; font: inherit; font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--ink-muted); background: transparent; border: 0; border-bottom: 1.5px solid var(--panel-rule); padding: 4px 0 2px; cursor: pointer;
+}
+.intro-skip:hover { color: var(--barr-red); border-bottom-color: var(--barr-red); }
+body.intro-playing .intro-skip { display: block; }
+@media (max-width: 760px) {
+  body.four-acts .act-strip { flex-basis: 100%; }
+  body.four-acts .timeline-labels .act-label { font-size: 10px; letter-spacing: 0.02em; }
+}
+
+
+/* ══ The floating panels' type ════════════════════════════════════════════════
+   One scale for every floating panel (title, caption, tally, inquiry card, choices), from upstream's own sizes:
+   the title is the first level, every panel's headline the second, all running text one size, red labels one size. */
+:root { --panel-h1: clamp(22px, 3vw, 32px); --panel-h2: 21px; --panel-body: 11px; --panel-label: 11px; }
+body:not(.intro-playing) .masthead h1 { font-size: var(--panel-h1); }
+.caption-card .headline, .choice-panel .headline, body.choosing-turn .choice-panel .headline { margin: 0; font-family: var(--font-display); font-weight: 500; font-size: var(--panel-h2); line-height: 1.1; text-transform: uppercase; }
+body:not(.intro-playing) .masthead p#masthead-text, .about .footnote, body:not(.intro-playing) .masthead .footnote, .caption-card .body, .caption-card .meta, .tally-card,
+.choice-panel .body, .choice-panel .meta, .choice-options button strong, .choice-options button small,
+.choice-options.compact button strong, .choice-options.compact button small, body.choosing-turn .choice-options button strong, body.choosing-turn .choice-options button small { font-size: var(--panel-body); font-weight: 500; letter-spacing: 0.04em; line-height: 1.45; }
+.tally-card .tally-row.current { font-weight: 600; }
+.about summary, body.intro-playing .masthead .about summary, .caption-card .kicker, .choice-panel .kicker, .choice-options .choice-group, .tally-card .tally-title {
+  font-size: var(--panel-label); font-weight: 500; letter-spacing: 0.04em; line-height: 1.45; text-transform: capitalize;
+}
+.about summary { width: fit-content; }
+.caption-card .kicker, .choice-panel .kicker { text-transform: none; }
+.tally-card .tally-title { text-transform: uppercase; letter-spacing: 0.14em; }
+/* No focus frame on the transport: Space would bring it up after a click. */
+.timeline-bar:focus-visible, .transport button:focus-visible, .transport input:focus-visible { outline: none; }
+
+/* On a phone the caption is a small note, so the sheet keeps the screen. */
+@media (max-width: 760px) {
+  :root { --panel-h2: 15px; --panel-body: 10px; --panel-label: 9.5px; }
+  .caption-card { width: min(250px, 72%); padding: 4px 6px 5px; gap: 1px; }
+  .caption-card .meta { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.3; }
+  body.four-acts .bottom-stack { gap: 8px; }
+}
+
+/* The top-left title patch is not shown over the sheet (the cover carries the title); it remains only for the typed introduction. */
+body:not(.intro-playing) .masthead { display: none; }
+
+/* The Interventions panels are read from a distance: their type is larger than the other panels'. */
+.choice-panel { --panel-h2: clamp(26px, 2.4vw, 36px); --panel-body: 16px; --panel-label: 14px; }
+body .choice-panel .choice-options button strong { font-size: 20px; line-height: 1.25; }
+body .choice-panel .choice-options button small { font-size: 15px; line-height: 1.4; }
+.choice-panel .body, .choice-panel .meta { max-width: 780px; }
+.choice-panel .meta { font-size: 14px; }
+.choice-options { gap: 14px 36px; margin-top: 10px; }
+body.choosing-turn .choice-panel { width: min(1240px, calc(100vw - 2 * var(--gutter))); }
+body.choosing-turn .choice-options { gap: 18px 44px; }
+@media (max-width: 760px) {
+  .choice-panel { --panel-h2: 22px; --panel-body: 14px; --panel-label: 12px; }
+  body .choice-panel .choice-options button strong { font-size: 17px; }
+  body .choice-panel .choice-options button small { font-size: 13.5px; }
+}
+.birth-fields label { font-size: 14px; }
+.birth-fields select { font-size: 17px; }
+
+/* The birth date fields: the sheet's own selection box (a value on a rule, its list on paper under it). */
+.birth-field { position: relative; display: grid; gap: 4px; text-align: left; }
+.birth-label { font-size: 14px; font-weight: 500; letter-spacing: 0.04em; color: var(--barr-red); }
+.choice-options .birth-field button { display: block; flex: none; justify-items: start; text-align: left; font: inherit; letter-spacing: 0.04em; color: var(--ink); background: transparent; border: 0; cursor: pointer; }
+.choice-options .birth-field .birth-value { position: relative; min-width: 150px; padding: 4px 26px 5px 0; font-size: 19px; font-weight: 500; border-bottom: 1.5px solid var(--ink); }
+.choice-options .birth-field .birth-value::after { content: ""; position: absolute; right: 4px; top: 50%; width: 7px; height: 7px; margin-top: -6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); }
+.choice-options .birth-field .birth-value[aria-expanded="true"] { color: var(--barr-red); border-bottom-color: var(--barr-red); }
+.birth-list { position: absolute; z-index: 5; top: 100%; left: 0; min-width: 100%; max-height: 264px; overflow-y: auto; box-sizing: border-box; padding: 6px 0; background: var(--paper); border: 1.5px solid var(--ink); border-top: 0; scrollbar-width: thin; scrollbar-color: var(--ink-muted) transparent; }
+.choice-options .birth-field .birth-option { width: 100%; padding: 5px 14px; font-size: 16px; font-weight: 500; white-space: nowrap; }
+.choice-options .birth-field .birth-option:hover, .choice-options .birth-field .birth-option:focus-visible { color: var(--barr-red); outline: none; }
+.choice-options .birth-field .birth-option.is-chosen { color: var(--barr-red); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+/* The open list hangs below the panel, which must not clip it. */
+.choice-panel:has(.birth-fields) { overflow: visible; }

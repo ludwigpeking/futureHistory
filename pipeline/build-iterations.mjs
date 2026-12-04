@@ -71,7 +71,7 @@ function median(values) {
 
 const ENDINGS = {
   silicon_ascendancy: { label: 'SILICON ASCENDANCY', finale: 'AI succession', text: 'Carbon-based governance ends, not with a coup, but with a delegation never revoked. No one remembers when the last human decision mattered.' },
-  butlerian_accord: { label: 'THE BUTLERIAN ACCORD', finale: 'AI desertion', text: 'Humanity signs a binding prohibition on machines that think beyond a fixed threshold, and enforces it. The age of AI ends by consent.' },
+  butlerian_accord: { label: 'THE BUTLERIAN ACCORD', finale: 'AI renounced', text: 'Humanity signs a binding prohibition on machines that think beyond a fixed threshold, and enforces it. The age of AI ends by consent.' },
   great_collapse: { label: 'THE GREAT COLLAPSE', finale: 'Total extinction', text: 'Engineered plagues, self-replicating agents and machine-speed war arrive together. The networks fall, then the grids, then the states.' },
   corporate_dominion: { label: 'CORPORATE DOMINION', finale: 'Co-existence, managed', text: 'Nations outsource sovereignty to one company\'s governance engine. The terms of service are the constitution.' },
   panopticon_peace: { label: 'THE PANOPTICON PEACE', finale: 'Co-existence, watched', text: 'Total surveillance makes war, crime and dissent impossible. A glass fortress the size of a planet.' },
@@ -209,6 +209,16 @@ const nodes = {};
 const edges = {};
 function baseId(nodeId) { return nodeId.split('@')[0]; }
 function nodeOf(nodeId, factory) { if (!nodes[nodeId]) nodes[nodeId] = Object.assign({ id: nodeId, years: [], uses: 0 }, factory()); return nodes[nodeId]; }
+// How much a game event raises a world measure (its 'world' effects), and its plain name.
+const MILESTONE_CAUSE_WINDOW_YEARS = 1;
+const MILESTONE_CAUSE_LIMIT = 3;
+function measureRiseOf(eventId, measure) {
+  const gameEvent = eventById[eventId];
+  if (!gameEvent) return 0;
+  return (gameEvent.effects || []).reduce(function (sum, effect) { return sum + (effect.world === measure && effect.add > 0 ? effect.add : 0); }, 0);
+}
+function listInWords(names) { return names.length <= 1 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]; }
+function plainEventName(nodeId) { const gameEvent = eventById[nodeId.slice('event_'.length).split('@')[0]]; return gameEvent ? gameEvent.name : nodeId; }
 function edgeOf(fromId, toId, kind) { const edgeId = fromId + '>' + toId; if (!edges[edgeId]) edges[edgeId] = { id: edgeId, from: fromId, to: toId, kind: kind }; return edgeId; }
 function techLabel(techId) { return splitLabel(techById[techId].name.toUpperCase(), 16); }
 
@@ -302,17 +312,27 @@ function buildIteration(run) {
       activation: 'A regime change in the game\'s politics: ' + REGIME_NAMES[change.from] + ' to ' + REGIME_NAMES[change.to] + (description.agent ? ', ' + description.agent : '') + ' (' + change.cause.replace(/[^\p{L}\p{N}\s.,:&/()'-]/gu, '').trim() + ').',
     });
   }
-  // World milestones from the game's measures.
+  // World milestones from the game's measures. A milestone is linked to what pushed its measure over the line: the
+  // events of this history, in the year up to the crossing, whose effect in the game raises that measure (the
+  // strongest few). These links are of the kind 'contributes', which the embedding does not use.
+  const crossedMilestones = [];
   for (const milestone of MILESTONES) {
     const crossing = run.globals.filter(function (sample) { return sample.year >= FUTURE_START_YEAR && sample.year <= run.endYear && sample[milestone.measure] >= milestone.threshold; })[0];
     if (!crossing) continue;
     const node = nodeOf(milestone.id, function () { return { kind: 'event', category: 'milestone', label: milestone.label, note: milestone.note }; });
     node.years.push(crossing.year);
     node.uses++;
+    const pushingSteps = steps.filter(function (step) {
+      return step.kind === 'event' && step.nodeId.indexOf('event_') === 0 && step.nodeId.indexOf('@') < 0
+        && step.year <= crossing.year && step.year > crossing.year - MILESTONE_CAUSE_WINDOW_YEARS && measureRiseOf(step.nodeId.slice('event_'.length), milestone.measure) > 0;
+    }).sort(function (first, second) { return measureRiseOf(second.nodeId.slice('event_'.length), milestone.measure) - measureRiseOf(first.nodeId.slice('event_'.length), milestone.measure) || second.year - first.year; })
+      .slice(0, MILESTONE_CAUSE_LIMIT);
+    crossedMilestones.push({ milestone: milestone, year: crossing.year });
     steps.push({
-      kind: 'event', nodeId: milestone.id, year: crossing.year, place: 'the world', edges: [],
+      kind: 'event', nodeId: milestone.id, year: crossing.year, place: 'the world', edges: pushingSteps.map(function (step) { return edgeOf(step.nodeId, milestone.id, 'contributes'); }),
       marks: [{ nodeId: milestone.id, year: crossing.year, when: capitalized(seasonYearText(crossing.year)), actor: 'THE WORLD' }],
-      activation: 'A milestone of the game\'s world measures: AGI progress ' + Math.round(crossing.agiProgress) + ', AI risk ' + Math.round(crossing.aiRisk) + ', global tension ' + Math.round(crossing.globalTension) + ' (of 100).',
+      activation: 'A milestone of the game\'s world measures: AGI progress ' + Math.round(crossing.agiProgress) + ', AI risk ' + Math.round(crossing.aiRisk) + ', global tension ' + Math.round(crossing.globalTension) + ' (of 100).'
+        + (pushingSteps.length ? ' Pushed over the line by ' + pushingSteps.map(function (step) { return plainEventName(step.nodeId); }).join(', ') + ', which raised it.' : ''),
     });
   }
   // Published forecasts, where this history is compatible with them. A forecast about something this history
@@ -350,8 +370,29 @@ function buildIteration(run) {
   nodeOf(endingId, function () { return { kind: 'ending', label: splitLabel(ENDINGS[run.ending].label, 14), note: ENDINGS[run.ending].text, finale: ENDINGS[run.ending].finale }; }).uses++;
   const terminalRecord = run.events.find(function (eventRecord) { return eventRecord.eventId === run.ending; });
   const endingStepId = endingId + '@end';
-  const endingEdges = terminalRecord && terminalRecord.drivers.length ? causeEdge(terminalRecord.drivers[0].tech, endingStepId) : [];
-  steps.push({ kind: 'ending', nodeId: endingStepId, year: run.endYear, edges: endingEdges, marks: terminalRecord && terminalRecord.drivers.length ? [techMark(terminalRecord.drivers[0].tech)] : [] });
+  // What the ending comes from, as the game decides it: every technology that can bring it about and that someone
+  // holds, and the world measures that must be high for it (shown as the highest milestone of each that this history
+  // crossed). The first technology keeps the 'activates' link the embedding uses; the rest are 'contributes'.
+  const endingDrivers = terminalRecord ? terminalRecord.drivers : [];
+  const endingEdges = endingDrivers.length ? causeEdge(endingDrivers[0].tech, endingStepId) : [];
+  endingDrivers.slice(1).forEach(function (driver) { ensureTech(driver.tech); endingEdges.push(edgeOf(techNodeId(driver.tech), endingStepId, 'contributes')); });
+  const endingGameEvent = eventById[run.ending];
+  const endingConditionMilestones = [];
+  ((endingGameEvent && endingGameEvent.conditions) || []).forEach(function (condition) {
+    if (String(condition.param).indexOf('world.') !== 0 || !(condition.to > condition.from)) return;
+    const measure = condition.param.slice('world.'.length);
+    // AGI progress is full in every history long before any ending, so it tells nothing apart and is not linked.
+    if (measure === 'agiProgress') return;
+    const highest = crossedMilestones.filter(function (crossed) { return crossed.milestone.measure === measure; }).sort(function (first, second) { return second.milestone.threshold - first.milestone.threshold; })[0];
+    if (!highest) return;
+    endingConditionMilestones.push(highest.milestone);
+    endingEdges.push(edgeOf(highest.milestone.id, endingStepId, 'contributes'));
+  });
+  const lastSample = run.globals.filter(function (sample) { return sample.year <= run.endYear; }).pop();
+  const endingActivation = (endingDrivers.length ? 'Made possible by ' + listInWords(endingDrivers.map(function (driver) { return techById[driver.tech].name; })) + '. ' : '')
+    + (endingConditionMilestones.length ? 'It came after ' + listInWords(endingConditionMilestones.map(function (milestone) { return milestone.label.replace(/\n/g, ' '); })) + '. ' : '')
+    + (lastSample ? 'At the end: AGI progress ' + Math.round(lastSample.agiProgress) + ', AI risk ' + Math.round(lastSample.aiRisk) + ', global tension ' + Math.round(lastSample.globalTension) + ' (of 100).' : '');
+  steps.push({ kind: 'ending', nodeId: endingStepId, year: run.endYear, edges: endingEdges, marks: endingDrivers.length ? [techMark(endingDrivers[0].tech)] : [], activation: endingActivation });
   return {
     seed: run.seed, ending: run.ending, endYear: run.endYear,
     // The world each season, for the sheet's colour: [year, AI risk, global tension], both 0 to 100.
@@ -563,28 +604,53 @@ console.log(JSON.stringify(kindCounts), 'steps per iteration', (ordered.reduce(f
 // ── Interventions: the branching histories of run-interventions.mjs ─────────
 // One short line for each action a turning point can offer (the game's own descriptions carry its numbers).
 const SHORT_OPTION_DESCRIPTIONS = {
+  // Humanity & security
   restrict_ai: 'Regulate AI: slower adoption; jobs and traditions protected.',
   ai_safety_treaty: 'Lead a global pact to slow AI and cut its risk.',
-  export_controls: 'Deny a rival the chips to train frontier AI.',
   raise_welfare: 'A wider safety net for the people AI displaces.',
   retraining_program: 'Re-skill the workers AI displaces.',
   regulate_corporation: 'Break up or rein in an AI giant.',
-  preserve_culture: 'Heritage, faith and family against the erosion.',
+  invest_education: 'Schools and universities for the people AI displaces.',
   fund_social_program: 'Pay for basic-income pilots and job guarantees.',
-  protest: 'Take to the streets for the AI you believe in.',
-  lobby: 'Press governments on AI and welfare.',
   charity: 'Feed and house the people AI leaves behind.',
+  // Development
   accelerate_ai: 'Deregulate AI: faster adoption, faster disruption.',
   fund_research: 'A crash programme in AI research.',
   automate_economy: 'Subsidise automation: output up, jobs down.',
   invest_infrastructure: 'Grids, fibre and data centres for growth.',
   research_sprint: 'Push the frontier: a burst of research.',
-  build_datacenter: 'Bring compute and automation into a country.',
-  open_source_release: 'Release a model to the world: adoption up, risk up.',
+  build_datacenter: 'More compute, more automation.',
   ai_companions: 'Synthetic friends and partners for millions.',
-  lobby_government: 'Press a government to deregulate AI.',
-  media_campaign: 'Sell techno-optimism and free markets.',
   acquire_tech: 'Buy leaked models; put AI to work for the cause.',
+  // Power & wealth
+  expand_surveillance: 'Watch more closely: revolt suppressed, trust spent.',
+  restrict_internet: 'Close the network to outside influence.',
+  propaganda: 'Saturate the media with the official story.',
+  crackdown: 'Arrests and curfews: quiet now, resentment later.',
+  purge: 'Remove the disloyal; rule by fear.',
+  seize_total_control: 'Abolish the last limits on your power.',
+  build_military: 'More force behind the state.',
+  nationalize_corporation: 'Expel a company and seize its technology.',
+  ban_movement: 'Outlaw a movement that defies you.',
+  cut_welfare: 'Cut the safety net; keep the money.',
+  expand_market: 'Win a larger share of the market.',
+  acquire_rival: 'Buy out a weaker rival.',
+  lobby_government: 'Press governments to deregulate AI and spend less on people.',
+  private_army: 'Raise autonomous security forces of your own.',
+  recruit: 'Preach, organise, grow your following.',
+  // Idealism
+  political_reform: 'Concede to the street; loosen the grip.',
+  democratic_opening: 'Hold free elections and hand over power.',
+  controlled_thaw: 'Loosen total control before it breaks.',
+  open_internet: 'Open the network: growth and new ideas flow in.',
+  reduce_surveillance: 'Watch less; give privacy back.',
+  national_address: 'Speeches and town halls: persuade, do not command.',
+  preserve_culture: 'Heritage, faith and family against the erosion.',
+  open_source_release: 'Release a model to the world: adoption up, risk up.',
+  media_campaign: 'Sell techno-optimism and free markets.',
+  media_outreach: 'Spread your worldview.',
+  protest: 'Take to the streets for the AI you believe in.',
+  lobby: 'Press governments on AI and welfare.',
 };
 const STAY_THE_COURSE_DESCRIPTION = 'Act as your role would; no new push.';
 // Every leaf of a role's tree (one path of choices) is built as a history like the ones above. The viewer only ever

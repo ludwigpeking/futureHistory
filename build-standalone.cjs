@@ -32,6 +32,8 @@ if (filesystem.existsSync(coverPath)) {
   markup = markup.split('./cover.webp').join(coverDataUrl);
 }
 markup = markup.replace(/<script src="\.\/([^"]+)"><\/script>/g, function (match, filename) {
+  // Already among the Interventions scripts packed before app.js.
+  if (filename === 'interventions-data.js' || filename.startsWith('interventions/')) return '';
   const inlined = inlineScript(filesystem.readFileSync(path.join(__dirname, filename), 'utf8'));
   if (filename !== 'app.js') return inlined;
   return interventionScripts().concat([inlined]).join('\n');

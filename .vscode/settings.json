@@ -1,4 +1,7 @@
 {
   // Live Server: do not reload the page when files change; reload only when the browser's refresh is pressed.
-  "liveServer.settings.ignoreFiles": ["**"]
+  "liveServer.settings.ignoreFiles": [
+    "**"
+  ],
+  "liveServer.settings.port": 5501
 }
