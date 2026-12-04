@@ -12,6 +12,8 @@ Glimpses_of_This_Century.html
 # pictures embedded) is kept in the repository.
 slides/*
 !slides/index.html
-recordings/
+# The recordings stay local, except the highlight reel, which the deck opens.
+recordings/*
+!recordings/highlights.mp4
 stills/
 script.md
