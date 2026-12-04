@@ -8,7 +8,10 @@ node_modules/
 # The single-file copy is packed only for submission: node build-standalone.cjs
 Glimpses_of_This_Century.html
 
-# Stills, recordings and the reel's edit script stay local. The slides are kept in the repository.
+# Stills, recordings and the reel's edit script stay local. Of the slides only the latest deck (self-contained, its
+# pictures embedded) is kept in the repository.
+slides/*
+!slides/Glimpses of This Century — short deck.html
 recordings/
 stills/
 script.md
