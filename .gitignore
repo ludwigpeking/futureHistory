@@ -8,6 +8,9 @@ node_modules/
 # The single-file copy is packed only for submission: node build-standalone.cjs
 Glimpses_of_This_Century.html
 
-# Source recordings for the highlight reel are too large for the repository; only the finished reel is kept.
-recordings/*
-!recordings/highlights.mp4
+# Presentation material (slides, stills, recordings and the reel's edit script) stays local: the repository keeps only
+# the chart itself and the tools that build it.
+recordings/
+slides/
+stills/
+script.md
