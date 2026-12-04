@@ -14,6 +14,7 @@ slides/*
 !slides/index.html
 # The recordings stay local, except the highlight reel, which the deck opens.
 recordings/*
+recordings_new/
 !recordings/highlights.mp4
 stills/
 script.md

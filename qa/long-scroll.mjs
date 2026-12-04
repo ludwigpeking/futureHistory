@@ -1,6 +1,7 @@
 // Makes a long still picture of one whole history on the sheet, from the top of the real past down to its ending,
 // with headless Chrome. No motion: the history is complete and the view is fixed on the full stretch.
 // Usage: node qa/long-scroll.mjs <history number, 1 or 2 ...> <output.png> [pixels per sheet unit, default 1.5]
+//        [traces | traces-to-ending] [paper=#rrggbb]
 import childProcess from 'node:child_process';
 import filesystem from 'node:fs';
 import path from 'node:path';
@@ -63,15 +64,17 @@ await sleep(1500);
 await evaluate('(function () { var style = document.createElement("style"); style.textContent = "body > *:not(#stage) { display: none !important; }"; document.head.appendChild(style); })()');
 const stretch = await evaluate('window.historyStill(' + (historyNumber - 1) + ')');
 const viewWidthSheetUnits = stretch.right - stretch.left + 2 * SIDE_MARGIN_SHEET_UNITS;
-// With "traces" as the last argument, every history's faint trace lies under this one, and the scroll runs to the sheet's end.
-const showsEveryTrace = process.argv.indexOf('traces') >= 0;
+// With "traces" as an argument, every history's faint trace lies under this one, and the scroll runs to the sheet's end.
+// With "traces-to-ending", the traces lie under it but the scroll still ends at this history's ending (the deck's cover).
+const runsToSheetEnd = process.argv.indexOf('traces') >= 0;
+const showsEveryTrace = runsToSheetEnd || process.argv.indexOf('traces-to-ending') >= 0;
 // With "paper=#f2ede2" as an argument, the sheet is drawn on that flat colour instead of its own grained paper.
 const paperArgument = process.argv.filter(function (argument) { return /^paper=#[0-9a-fA-F]{6}$/.test(argument); })[0];
 if (paperArgument) {
   const paperColour = paperArgument.slice('paper='.length);
   await evaluate('(function () { var style = document.createElement("style"); style.textContent = ".sheet-fill { fill: ' + paperColour + ' !important; } rect[fill=\\"url(#grain)\\"] { display: none; } html, body { background: ' + paperColour + ' !important; }"; document.head.appendChild(style); })()');
 }
-const viewHeightSheetUnits = (showsEveryTrace ? stretch.sheetBottom : stretch.bottom) - stretch.top;
+const viewHeightSheetUnits = (runsToSheetEnd ? stretch.sheetBottom : stretch.bottom) - stretch.top;
 await send('Emulation.setDeviceMetricsOverride', { width: Math.round(viewWidthSheetUnits), height: Math.round(viewHeightSheetUnits), deviceScaleFactor: pixelsPerSheetUnit, mobile: false });
 await sleep(800);
 await evaluate('window.historyStillView(' + JSON.stringify({ x: stretch.left - SIDE_MARGIN_SHEET_UNITS, y: stretch.top, width: viewWidthSheetUnits, height: viewHeightSheetUnits }) + ', ' + showsEveryTrace + ')');
